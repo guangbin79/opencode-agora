@@ -143,6 +143,9 @@ def regen(reqs_dir):
     静默剥行（R1 评审：全文预剥会误伤手管区）。"""
     reqs = pathlib.Path(reqs_dir)
     src = reqs / "opencode-agora.md"
+    entries = reqs / "entries"
+    if not entries.is_dir():  # B 册 warning：缺真源时静默清空生成段＝拒
+        raise SystemExit(f"{entries} 缺失——regen 须在含 entries/ 的目录跑")
     raw = src.read_bytes().decode("utf-8").splitlines(keepends=True)
     begin = next((i for i, l in enumerate(raw)
                   if l.rstrip("\r\n") == BEGIN), None)
@@ -180,6 +183,11 @@ def check(reqs_dir):
                 and isinstance(e.get("sha256"), str)
                 and isinstance(e.get("bytes"), int)):
             print("FAIL manifest.json 条目记录形态坏（缺 file/sha256/bytes）")
+            bad += 1
+            continue
+        if not e["file"] or e["file"] != pathlib.Path(e["file"]).name:
+            # C 册：穿越型 file 字段（绝对路径/../）＝记录级 FAIL，不读仓外
+            print(f"FAIL manifest 记录 file 非纯文件名（穿越拒）：{e['file']!r}")
             bad += 1
             continue
         recorded.add(e["file"])

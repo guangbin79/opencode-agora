@@ -222,6 +222,36 @@ class TestRegenGuards(unittest.TestCase):
         self.assertIn("F1.md", str(cm.exception))
 
 
+    def test_regen_refuses_missing_entries_dir(self):  # Req: F193
+        # entries/ 缺失＝拒（B 册 warning：静默清空生成段）——拒绝时零写入
+        reqs = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(reqs, ignore_errors=True))
+        (reqs / "opencode-agora.md").write_text(
+            "# 台账\n\n" + reqs_index.BEGIN + "\n- F1 甲 → entries/F1.md\n"
+            + reqs_index.END + "\n", encoding="utf-8")
+        with self.assertRaises(SystemExit) as cm:
+            reqs_index.regen(reqs)
+        self.assertIn("entries", str(cm.exception))
+        idx = (reqs / "opencode-agora.md").read_text(encoding="utf-8")
+        self.assertIn("entries/F1.md", idx)  # 生成段指针原样保留
+
+    def test_check_rejects_traversal_manifest_file_field(self):  # Req: F193
+        # 穿越型 file 字段＝记录级 FAIL——即便哈希对上也不读仓外路径（C 册）
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(outside, ignore_errors=True))
+        secret = outside / "secret.md"
+        secret.write_bytes(b"x")
+        digest = hashlib.sha256(b"x").hexdigest()
+        for evil in (str(secret), "../x", "a/b.md"):
+            reqs = Path(tempfile.mkdtemp())
+            self.addCleanup(lambda r=reqs: shutil.rmtree(r, ignore_errors=True))
+            (reqs / "entries").mkdir()
+            (reqs / "entries" / "manifest.json").write_text(
+                json.dumps({"entries": [{"file": evil, "sha256": digest,
+                                         "bytes": 1}]}), encoding="utf-8")
+            self.assertEqual(reqs_index.check(reqs), 1)
+
+
 class TestV3SeedEntriesForm(V3Base):
     """H3 v3 面：种子扫 entries/F*.md 并与单文件文本取并集（F34 语义不变）。"""
 
