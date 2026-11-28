@@ -12,6 +12,16 @@ integration 树上 export 前缀注入 AGORA_INTEGRATION_BASE，集成红＝质�
 任务行投影）与崩溃窗（门闩/排队取消原子结算、done 残留重排恰一次、
 FaultInjector verify/结算前后）。
 
+Req: F206 — F112/F116 门并行＋门看门狗平移（v2 core/gate.py 行为真源）：
+车道面升级真跨进程资源闸（repo 锁落 git common dir＋AGORA_HOME 全局 N 槽，
+取序恒 repo→槽无环、flock 崩溃内核回收——access.gate_resources 构造注入，
+limit＝AGORA_GATE_MAX_CONCURRENT 旋钮值，compose 装配读取坏值拒）；
+P0-1 门级看门狗（SpawnTracker pgid 登记簿＋到点 killpg 分域收杀——只杀
+本域登记的子进程组，同机多 worktree 常态不误杀他任务；ag-9c4cbb 生产
+wedge 锚）。run_guarded＝compose 车道线程唯一门入口：资源闸先取（F116
+排队不占看门狗/verify 预算）、定时器硬顶、overrun 终局 done→blocked
+（delivery failed error=gate_overrun——非质量败不计连败不弹 worker）。
+
 语义自 v2 agorad/core/gate.py 平移（成熟算法不重写）；分层（§1）：仓库/
 gitx/runner/锚读取/产物存储/Notifier/streak 全 Protocol 构造注入——不
 import access/storage，零 SQL；runner（子进程）与产物落盘恒在 UoW 外
@@ -28,13 +38,15 @@ import os
 import pathlib
 import re
 import shlex
+import signal
 import sys
+import threading
 import time
 import typing
 
 from agorad.contracts import ContractError
-from agorad.domain import (Artifact, BaseProbe, Event, Task, epoch_ms,
-                           reset_fail_streak, task_transition,
+from agorad.domain import (Artifact, BaseProbe, DeliveryState, Event, Task,
+                           epoch_ms, reset_fail_streak, task_transition,
                            dispatch_secret_key)
 
 _TAIL = 2000            # 通知面输出尾截断（v2 同口径）
@@ -43,6 +55,8 @@ _CEILING_FACTOR = 4     # F36 硬顶＝4×生效软顶（任务/画像级恒倍�
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")  # F123 export 键
 _TID_RE = re.compile(r"^[A-Za-z0-9_-]+$")               # 产物路径逃逸守卫
 FAILPOINTS = ("probe", "verify", "review", "integration", "settle")
+# P0-1 门级看门狗硬下限（ag-9c4cbb）：缺省 deadline=max(4×生效 verify 预算, 600s)
+_WATCHDOG_FLOOR = 600
 
 
 def cmd_dead(rc, out=""):
@@ -94,6 +108,91 @@ class DoneReject:
         return f"rejected:{self.code}: {self.message}"
 
 
+class SpawnTracker:
+    """P0-1 门运行期子进程组登记簿（ag-9c4cbb；F112 按 owner 线程分域）。
+
+    gate 路径全部 spawn（verify runner＋access.gitx._git）以
+    start_new_session 自立进程组并登记 pgid；门看门狗到点按域整组收杀
+    ——孤儿孙进程（ssh/传输）不再持管道挂死门线程（2026-11-16 生产
+    wedge：ag-9e055d 门线程 blocked 1.5h）。F112（门按仓分池）起按 owner
+    线程分域：activate() 认主＝登记当前线程域，add/killed 只认本线程域，
+    kill_thread(ident) 收杀指定域（看门狗定时器线程触发，owner 域精确收杀
+    不波及并行车道——同机多 worktree 常态下他任务的进程组永不入本域册）；
+    kill_all() 收杀当前线程域（同线程调用兼容形态）。HTTP 线程并发的
+    _git（dispatch 建 env 等）不入册（其线程未开域）。Req: F206——v2
+    core.gate.SpawnTracker 逐行为平移（行为真源禁改 v2）。
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._by_thread = {}   # owner ident -> set(pgids)
+        self._killed = set()   # 已收杀的 owner ident
+        # 评审环 W2：域代号（activate 自增、deactivate 不回收——单调防复用）。
+        # 迟到定时器回调（cancel 输给已触发 _fire）只认当前代号，同线程已
+        # 复用于下一任务的域不被陈旧看门狗跨任务收杀
+        self._gen = {}         # owner ident -> int（单调递增）
+
+    def activate(self):
+        """开域（run_guarded 起点）：当前线程登记为 owner，清场复位。"""
+        with self._lock:
+            ident = threading.get_ident()
+            self._by_thread[ident] = set()
+            self._killed.discard(ident)
+            self._gen[ident] = self._gen.get(ident, 0) + 1
+        return ident
+
+    def deactivate(self):
+        with self._lock:
+            ident = threading.get_ident()
+            self._by_thread.pop(ident, None)
+            self._killed.discard(ident)
+            # _gen 保留（单调计数）——已 deactivate 的域 pgid 集为空，迟到
+            # kill_thread 落空无害；下一 activate 代号必增即陈旧回调自拒
+
+    def generation(self):
+        """当前线程域代号（run_guarded 于 activate 后捕获，喂 _fire 闭包）。"""
+        with self._lock:
+            return self._gen.get(threading.get_ident())
+
+    def add(self, pgid):
+        with self._lock:
+            dom = self._by_thread.get(threading.get_ident())
+            if dom is not None:
+                dom.add(pgid)
+
+    def discard(self, pgid):
+        with self._lock:
+            for dom in self._by_thread.values():
+                dom.discard(pgid)
+
+    def killed(self):
+        """本线程域已被告警收杀（runner 据此让位 124 分类，不伪装质量败）。"""
+        with self._lock:
+            return threading.get_ident() in self._killed
+
+    def kill_thread(self, ident, generation=None):
+        """到点收杀指定 owner 域：标记 killed＋SIGKILL 其全部在册进程组。
+        generation 在位时只认当前域代号——迟到回调（timer.cancel 拦不住
+        已进入回调体的 _fire）不得收杀同线程已复用的下一任务域（评审环
+        W2：跨任务误杀窗——v2 同型竞窗的 v3 硬化）。"""
+        with self._lock:
+            if generation is not None \
+                    and self._gen.get(ident) != generation:
+                return  # 陈旧看门狗：域已换代/已收摊，让位不杀
+            self._killed.add(ident)
+            pgids = list(self._by_thread.get(ident) or ())
+            self._by_thread[ident] = set()
+        for pgid in pgids:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # 与正常退出竞速：组已消失即无需补杀
+
+    def kill_all(self):
+        """同线程兼容形态：收杀当前线程域。"""
+        self.kill_thread(threading.get_ident())
+
+
 class TaskRepo(typing.Protocol):
     """storage 公开仓库接口（结构化满足；agorad.storage.Storage 天然满足）。"""
 
@@ -128,6 +227,18 @@ class Runner(typing.Protocol):
 
     def __call__(self, env_dir, cmd, *, timeout=None, ceiling=None,
                  on_soft=None): ...
+
+
+class LaneResources(typing.Protocol):
+    """Req: F206 F116 跨进程资源闸注入面（access.gate_resources.GateResources
+    结构化满足——服务层禁 import access，构造注入）。acquire(repo_dir) 阻塞
+    返回 handle（repo/limit/slot/waited/acquired/acquired_at/release 鸭子
+    面；repo 锁→全局槽取序无环，flock 崩溃内核回收）。"""
+
+    @property
+    def max_concurrent(self) -> int: ...
+
+    def acquire(self, repo_dir): ...
 
 
 class AnchorReader(typing.Protocol):
@@ -241,7 +352,9 @@ class GateVerifyService:
                  home="", clock=None, injector=None,
                  verify_timeout=300, verify_ceiling=None,
                  verify_profiles=None, timers=None,
-                 infra_grace_ms=1_800_000):
+                 infra_grace_ms=1_800_000,
+                 resources: LaneResources | None = None,
+                 spawn_tracker: SpawnTracker | None = None):
         self._store, self._gitx, self._runner = store, gitx, runner
         self._msg, self._tasksvc = messaging, tasksvc
         self._timers = timers  # Req: F145 门体终态路径自动取消 pending timer
@@ -257,6 +370,13 @@ class GateVerifyService:
         self._verify_ceiling = verify_ceiling
         self._verify_profiles = verify_profiles or {}
         self._infra_grace_ms = infra_grace_ms  # Req: F130 宽限窗（ms）
+        self._resources = resources  # Req: F206 F116 真跨进程闸；None＝F144 假车道（单测直构同形）
+        # P0-1（ag-9c4cbb）：门运行期 spawn 登记簿（与注入 gitx 同实例＝门
+        # 线程内全部子进程组可被看门狗整组收杀）；killed 标记即 _run 异常
+        # 路径的让位判据（activate() 每轮复位——重派重跑的门内崩不被旧轮
+        # 标记误吞）
+        self._spawns = (spawn_tracker if spawn_tracker is not None
+                        else SpawnTracker())
         self._lane = {}  # Req: F144 F116 内存 lane 投影（tid→dict，v2 同款不落盘）
 
     def _autocancel_timers(self, tid, state, now):
@@ -429,6 +549,82 @@ class GateVerifyService:
         finally:
             self._lane_release(tid, res)
 
+    def run_guarded(self, tid, deadline=None) -> str:
+        """Req: F206 P0-1 门级看门狗（ag-9c4cbb，v2 core.gate.run_guarded
+        平移——compose 车道线程唯一门入口）：资源闸先取（F116 排队不占
+        看门狗/verify 预算——软硬顶自获锁后起算）→SpawnTracker 开域→定时
+        器硬顶包门体；到点 kill_thread 本域全部子进程组（杀组解链
+        communicate）＋审计 gate_overrun；门体返回后终局 done→blocked
+        （delivery failed error=gate_overrun——非质量败不弹 worker 不计
+        连败，处置权在派发方），车道队列继续下一任务。deadline 缺省
+        max(4×生效 verify 预算, 600s)，注入即测试秒级跑。
+        shortcut: 门体卡在无子进程的纯 Python 环节（锁/死循环）时看门狗
+        只留痕不能解卡——恢复需重启；生产 wedge 形态（孤儿持管道）已由
+        killpg 从源头消灭（v2 同款口径）。
+        """
+        t = self._store.get_task(tid)
+        if t is None:
+            return "skip"  # 除籍竞窗（lane 消费面已滤 not found——防御口径）
+        if deadline is None:
+            deadline = max(4 * self._budget(t)[0], _WATCHDOG_FLOOR)
+        fired = threading.Event()
+        owner = threading.get_ident()  # F112 车道线程域——定时器线程收杀定向
+        gen = None  # 评审环 W2：域代号（activate 后赋值；迟到 fire 只认当代号）
+
+        def _fire():
+            fired.set()
+            self._spawns.kill_thread(owner, gen)
+            try:
+                self._audit(tid, "gate_overrun")
+            except Exception:
+                pass  # 审计面尽力而为：杀组解链不因留痕败而回退
+
+        res = self._lane_acquire(tid, t)  # F116：repo 锁→全局槽先于定时器起表
+        try:
+            self._spawns.activate()
+            gen = self._spawns.generation()
+            timer = threading.Timer(deadline, _fire)
+            timer.daemon = True
+            try:
+                timer.start()
+                try:
+                    outcome = self._run(tid, t)
+                finally:
+                    timer.cancel()
+                try:
+                    if fired.is_set() \
+                            and self._store.get_task(tid).state == "done":
+                        self._overrun_final(tid, deadline)
+                except Exception:  # 终局竞窗（任务已被处置/账面 I/O 病）：
+                    pass           # 留痕已在，不强写
+                return outcome
+            finally:
+                self._spawns.deactivate()
+        finally:
+            self._lane_release(tid, res)
+
+    def _overrun_final(self, tid, deadline):
+        """P0-1 overrun 终局（v2 _overrun_final 平移）：delivery failed
+        (error=gate_overrun)＋done→blocked（F98 交付失败专用边）＋
+        dispatcher result 单行通知（处置权在派发方）。"""
+        now = self._now()
+        with self._store.uow():
+            fresh = self._store.get_task(tid)
+            if fresh is None or fresh.state != "done":
+                return  # 竞窗：任务已被处置（v2 get 语义等价面）
+            task = task_transition(fresh, "blocked", delivery_failure=True,
+                                   now_ms=now)
+            task = dataclasses.replace(
+                task, delivery=dataclasses.replace(
+                    fresh.delivery or DeliveryState(),
+                    status="failed", error="gate_overrun"))
+            self._store.upsert_task(task)
+            self._store.append_event(self._ev(
+                now, "gate", "blocked", tid, {"note": "gate_overrun"}))
+        self._result(tid, f"任务 {tid} 看门狗超限（gate_overrun，>"
+                      f"{deadline:g}s）——已 blocked（非质量败，不计连败）；"
+                      "进程组已终止，处置后重派或取消")
+
     def _run(self, tid, t) -> str:
         if t.state != "done":
             return "skip"  # F36 R2：非 done（驻留取消直结/重启残留）不跑门
@@ -474,6 +670,11 @@ class GateVerifyService:
                 outcome = self._after_green(tid, t, runner)
             return outcome
         except Exception as e:  # 门内崩：reopened 弹回（不计连败——非质量败）
+            if self._spawns.killed():
+                # P0-1（ag-9c4cbb）看门狗杀组解链（含 _git 阶段）：任务驻留
+                # done，终局归 run_guarded（blocked/gate_overrun）——不误弹
+                # reopened（v2 core.gate run() 异常路径同位）
+                return "overrun"
             fresh = self._store.get_task(tid)
             if fresh is not None and fresh.state == "done":
                 now = self._now()
@@ -504,61 +705,99 @@ class GateVerifyService:
 
     # ---- Req: F144 F112/F116 门车道面（wait/acquire/release 事件＋内存投影） ----
 
-    _LANE_LIMIT = 1  # 单门线程＝同仓/跨仓全串行（F112 同仓串行的强化超集；
-    # 车道事件与 v2 逐键一致：repo/limit[/slot/duration]）
+    _LANE_LIMIT = 1  # F144 假车道缺省（resources=None 单测直构）；真路径
+    # limit＝resources.max_concurrent（AGORA_GATE_MAX_CONCURRENT 旋钮值，
+    # compose 装配读取坏值拒）；车道事件与 v2 逐键一致：repo/limit[/slot/duration]）
 
     def _lane_acquire(self, tid, t):
-        """v2 run_guarded._acquire_resources 镜像（单线程即取即得）：排队前
-        落 waiting 投影＋wait 事件，获锁翻转＋acquire 事件；投影＝内存态
-        （v2 set_gate_resource 同款不落盘，重启 done 残留重排重建）。"""
+        """Req: F206 F116 真资源闸（v2 run_guarded._acquire_resources 平移）：
+        排队前落 waiting 投影＋wait 事件→阻塞取 repo 锁→全局槽（flock 内核
+        唤醒零轮询；排队不占 verify/看门狗预算）→acquire 事件＋投影翻转
+        （slot/waited/limit 取 handle 实值）。resources=None（单测直构）＝
+        F144 假车道即取即得（limit 1/slot 0——事件键序与真路径同形）。
+        投影＝内存态（v2 set_gate_resource 同款不落盘，重启 done 残留重排
+        重建）。"""
         repo = t.project_dir
         if not repo:
             return None
+        limit = (self._resources.max_concurrent
+                 if self._resources is not None else self._LANE_LIMIT)
         started = time.monotonic()
         now = self._now()
         with self._store.uow():
             self._store.append_event(self._ev(
                 now, "gate", "gate_resource_wait", tid,
-                {"repo": repo, "limit": self._LANE_LIMIT}))
+                {"repo": repo, "limit": limit}))
         self._lane[tid] = {"waiting": True, "resource": repo,
-                           "limit": self._LANE_LIMIT}  # 事务成后置（C3 同款
+                           "limit": limit}  # 事务成后置（C3 同款
         # 防悬挂：uow 提交败不留内存 waiting 残影）
+        handle = None
+        if self._resources is not None:
+            try:
+                handle = self._resources.acquire(repo)
+            except BaseException:
+                self._lane[tid] = {"waiting": False, "resource": repo,
+                                   "limit": limit,
+                                   "error": "acquire_failed"}
+                raise  # v2 同位：闸面异常照崩走 lane gate_crashed 留痕
         waited = time.monotonic() - started
+        slot = handle.slot if handle is not None else 0
+        acquired_at = (handle.acquired_at if handle is not None
+                       else time.time())
         now = self._now()
-        acquired_at = time.time()
         try:
             with self._store.uow():
                 self._store.append_event(self._ev(
                     now, "gate", "gate_resource_acquire", tid,
-                    {"repo": repo, "limit": self._LANE_LIMIT, "slot": 0,
+                    {"repo": repo, "limit": limit, "slot": slot,
                      "duration": round(waited, 3)}))
                 self._lane[tid] = {"waiting": False, "resource": repo,
-                                   "limit": self._LANE_LIMIT, "slot": 0,
+                                   "limit": limit, "slot": slot,
                                    "acquired_at": acquired_at,
                                    "waited": round(waited, 3)}  # v2 同键
         except BaseException:
+            if handle is not None:
+                try:
+                    handle.release()  # 观测败不残留 flock（v2 调用方 finally 面
+                except Exception:
+                    # 评审环 OCR-1：解锁病不得置换原发异常，也不得跳过下方
+                    # 投影清理（waiting 悬挂）——终局归 lane gate_crashed 审计
+                    pass
             self._lane.pop(tid, None)  # 评审环 C3：wait/acquire 间失败清投影
             raise                      # 防 waiting=True 悬挂至重启
-        return {"repo": repo, "t0": time.monotonic(),
-                "acquired_at": acquired_at}
+        return {"repo": repo, "handle": handle, "limit": limit,
+                "t0": time.monotonic(), "acquired_at": acquired_at}
 
     def _lane_release(self, tid, res):
-        """v2 _release_resources 镜像：finally 面全释放＋release 事件＋投影
-        released_at 翻转（进程死亡不释放——崩溃窗与 v2 flock 随进程消亡同口径，
-        重启重排后重取重投影）。评审环 B-F2：尽力而为——release 面异常不
-        置换 run() 原发结果（_gate_loop 崩溃归因不失真）。"""
+        """Req: F206 v2 _release_resources 平移：finally 面全释放（真 handle
+        逆序 flock 解锁——进程死亡由内核回收，崩溃窗与 v2 同口径，重启重排
+        后重取重投影）＋release 事件＋投影 released_at 翻转。评审环 B-F2：
+        尽力而为——release 面异常不置换 run() 原发结果（lane 消费崩溃归因
+        不失真）。幂等口径：res 无 handle（F144 假车道/无 repo 行）＝纯事件
+        收口恰一次。"""
         if res is None:
             return
+        handle = res.get("handle")
+        if handle is not None:
+            try:
+                handle.release()
+            except Exception as e:
+                # 评审环 W1：flock 解锁/句柄关闭病不置换门体原发结果
+                # （docstring 承诺面）——stderr 留痕，事件面照走；flock 本就
+                # 随进程死由内核回收，此处异常无恢复动作
+                print(f"agorad-v3 gate lane unlock failed on {tid}: {e}",
+                      file=sys.stderr, flush=True)
         held = time.monotonic() - res["t0"]
         now = self._now()
         try:
             with self._store.uow():
                 self._store.append_event(self._ev(
                     now, "gate", "gate_resource_release", tid,
-                    {"repo": res["repo"], "limit": self._LANE_LIMIT,
+                    {"repo": res["repo"], "limit": res["limit"],
                      "duration": round(held, 3)}))
                 self._lane[tid] = {"waiting": False, "resource": res["repo"],
-                                   "limit": self._LANE_LIMIT, "slot": 0,
+                                   "limit": res["limit"],
+                                   "slot": handle.slot if handle else 0,
                                    "acquired_at": res["acquired_at"],
                                    "released_at": time.time()}
         except Exception as e:

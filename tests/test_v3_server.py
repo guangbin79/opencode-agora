@@ -1328,6 +1328,13 @@ class TestAuthChain(_Base):  # 断言8
 
 class TestCrashRecovery(_ChainBase):  # 断言9
     def test_recompose_no_double_merge(self):
+        # Req: F206 真资源闸后崩窗语义：旧栈门线程持 repo flock 到运行终
+        # （storage.close() 只断连接——线程仍活， flock 至 runner 醒后崩才
+        # 释放；真 kill -9 则内核即时回收）；重组栈车道取锁排在旧栈终局
+        # 之后＝确定序。脚本双红：旧栈 doomed 探针吞首红（结果永不落账
+        # ——库已闭），重组栈探针取次红重走判别（recompose 重跑语义）。
+        self.runner.script = [(1, "base-red"), (1, "base-red"),
+                              (0, "ok"), (0, "ok")]
         self.runner.delay = 0.4  # 慢 verify：崩窗在门体运行中
         tid = self.mk()
         wsid, wtok = self.to_running(tid)

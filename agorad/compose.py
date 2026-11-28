@@ -41,6 +41,7 @@ import time
 
 from agorad.access import anchors
 from agorad.access.dsh import Dsh, HarnessRouter  # Req: F184
+from agorad.access.gate_resources import GateResources  # Req: F206 F116
 from agorad.access.pi import Pi  # Req: F191
 from agorad.approvalsvc import ApprovalService  # Req: F210
 from agorad.authsvc import ROOT_SID, AuthService
@@ -50,7 +51,7 @@ from agorad.core.verify_hygiene import find_verify_hygiene_issues  # Req: F175�
 from agorad.cutover import MessageFileExporter
 from agorad.domain import Event, epoch_ms, epoch_seconds
 from agorad.gatedelivery import GateDeliveryService
-from agorad.gateverify import DiskArtifactSink
+from agorad.gateverify import DiskArtifactSink, SpawnTracker  # Req: F206 P0-1
 from agorad.gitstore import BACKEND as GIT_BACKEND, GitStore
 from agorad.healthsvc import HealthService
 from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
@@ -70,13 +71,33 @@ _PEER_MAX_LEN = 500
 _PEER_LIMIT_MSG = f"留言软限 {_PEER_SOFT_LIMIT} 条/任务已满——沉淀请走 knowledge index"
 
 
+def gate_max_concurrent_from_env():
+    """Req: F206 F116 全局 gate 并行槽上限（同一 AGORA_HOME 下异仓 gate 并行
+    数，AGORA_GATE_MAX_CONCURRENT 正整数）；缺省 1；坏值启动 fail-fast
+    （v2 main.gate_max_concurrent_from_env 同口径——错误带变量名与原值，
+    合法域可判读）。同仓并发恒 1 不可配，旋钮只放宽异仓并行数。"""
+    raw = os.environ.get("AGORA_GATE_MAX_CONCURRENT", "1")
+    try:
+        v = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"AGORA_GATE_MAX_CONCURRENT 须为正整数（收到 {raw!r}）") from None
+    if v <= 0:
+        raise ValueError(
+            f"AGORA_GATE_MAX_CONCURRENT 须为正整数（收到 {raw!r}）")
+    return v
+
+
 def subprocess_runner(env_dir, cmd, *, timeout=None, ceiling=None,
-                      on_soft=None):
+                      on_soft=None, tracker=None):
     """缺省 gate runner（v2 core.gate._subprocess_runner 压缩版——装配面
     默认，测试注入桩）：软顶到点提醒恰一次不杀（等待窗取 min(软顶, 硬顶)
     ——软顶点必醒）；硬顶（缺省 4×软顶）SIGKILL 全组 rc=124；杀后限宽
     communicate＋超时弃读（逃逸后代持管道时防门线程挂死，v2 同款收尾）；
-    输出显式 UTF-8 宽容解码。"""
+    输出显式 UTF-8 宽容解码。tracker（P0-1，ag-9c4cbb）：spawn 入
+    SpawnTracker 登记簿（门看门狗到点整组收杀）；看门狗已收杀
+    （tracker.killed）即让位 124 分类——不把杀组伪装成质量败或普通退出
+    （v2 同位）。"""
     timeout = 300 if timeout is None else timeout
     ceiling = 4 * timeout if ceiling is None else ceiling
     child_env = {k: v for k, v in os.environ.items()
@@ -85,35 +106,55 @@ def subprocess_runner(env_dir, cmd, *, timeout=None, ceiling=None,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace",
                             start_new_session=True)
-    soft, start = False, time.monotonic()
-    while True:
-        now = time.monotonic()
-        waits = [_VERIFY_POLL, ceiling - (now - start)]
-        if not soft:  # 软顶未拍：软顶点也在等待窗内（到点必醒）
-            waits.append(timeout - (now - start))
-        try:
-            out, err = proc.communicate(timeout=max(min(waits), 0.001))
-            return proc.returncode, (out or "") + (err or "")
-        except subprocess.TimeoutExpired:
-            elapsed = time.monotonic() - start
-            if not soft and elapsed >= timeout:
-                soft = True
-                if proc.poll() is None and on_soft is not None:
+    if tracker is not None:
+        tracker.add(proc.pid)
+    try:
+        soft, start = False, time.monotonic()
+        while True:
+            now = time.monotonic()
+            waits = [_VERIFY_POLL, ceiling - (now - start)]
+            if not soft:  # 软顶未拍：软顶点也在等待窗内（到点必醒）
+                waits.append(timeout - (now - start))
+            try:
+                out, err = proc.communicate(timeout=max(min(waits), 0.001))
+                if tracker is not None and tracker.killed():
+                    return 124, ((out or "") + (err or "")
+                                 + "\nverify 进程组被门看门狗终止（gate_overrun）")
+                return proc.returncode, (out or "") + (err or "")
+            except subprocess.TimeoutExpired:
+                elapsed = time.monotonic() - start
+                if not soft and elapsed >= timeout:
+                    soft = True
+                    if proc.poll() is None and on_soft is not None:
+                        try:
+                            on_soft()
+                        except Exception:
+                            pass  # 提醒链故障不废硬顶杀保证
+                if elapsed >= ceiling:
                     try:
-                        on_soft()
-                    except Exception:
-                        pass  # 提醒链故障不废硬顶杀保证
-            if elapsed >= ceiling:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                try:  # 逃逸后代持管道时弃读，防挂死（v2 core.gate 收尾）
-                    out, err = proc.communicate(timeout=2 * _VERIFY_POLL)
-                except subprocess.TimeoutExpired:
-                    out = err = ""
-                return 124, ((out or "") + (err or "")
-                             + "\nverify 进程组被硬顶终止（gate ceiling）")
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    try:  # 逃逸后代持管道时弃读，防挂死（v2 core.gate 收尾）
+                        out, err = proc.communicate(timeout=2 * _VERIFY_POLL)
+                    except subprocess.TimeoutExpired:
+                        out = err = ""
+                    return 124, ((out or "") + (err or "")
+                                 + "\nverify 进程组被硬顶终止（gate ceiling）")
+    finally:
+        if tracker is not None:
+            tracker.discard(proc.pid)
+
+
+def _tracked_subprocess_runner(tracker):
+    """缺省 runner 的登记簿包装（Req: F206 V3Stack 装配面）：spawn 入册/
+    退册＋看门狗收杀让位 124——v2 core.gate 经 Gate 内建 runner 携 tracker
+    的 v3 同位。注入 runner 桩不经此面（桩不产真子进程，不登记不误杀）。"""
+    def _run(env_dir, cmd, *, timeout=None, ceiling=None, on_soft=None):
+        return subprocess_runner(env_dir, cmd, timeout=timeout,
+                                 ceiling=ceiling, on_soft=on_soft,
+                                 tracker=tracker)
+    return _run
 
 
 class _LockedUow:
@@ -516,15 +557,29 @@ class V3Stack:
                  quick_max_lines=30, lock_wait_s=300.0, enforce=True,
                  backend="sqlite", verify_hygiene=None,
                  verify_infra_grace=1800.0,
-                 dsh=None, pi=None):  # Req: F184/F191 适配器（缺省真装；测试可注桩）
+                 dsh=None, pi=None,  # Req: F184/F191 适配器（缺省真装；测试可注桩）
+                 gate_deadline=None):  # Req: F206 P0-1 看门狗硬顶注入缝（v2 make_server 同位；None＝缺省 max(4×生效预算, 600s)）
         self.home = str(home)
+        # P0-1（ag-9c4cbb）：门运行期 spawn 登记簿——gate 服务/缺省 runner/
+        # 真 Gitx 同一实例（v2 main.assemble 同位平移）；注入桩无 _tracker
+        # 槽位即跳过（桩不产真子进程）、已带册不覆写
+        self.spawns = SpawnTracker()
+        if runner is None:
+            runner = _tracked_subprocess_runner(self.spawns)
         self.oc, self.gitx, self.runner = oc, gitx, runner
+        if getattr(self.gitx, "_tracker", "absent") is None:
+            self.gitx._tracker = self.spawns
         self.clock = clock or (lambda: epoch_ms(time.time()))
         self.write_lock = threading.RLock()
         self.backend = backend
         # Req: F175 提案机械预检谓词（F99 单一规则，core 纯函数——compose 装配
         # 层可入 core；serverv3 传输层禁 core import，经本属性注入，测试可换桩）
         self.verify_hygiene = verify_hygiene or find_verify_hygiene_issues
+        # Req: F206 F116：跨进程资源闸（repo 锁落 git common dir＋AGORA_HOME
+        # 全局槽）——AGORA_GATE_MAX_CONCURRENT 旋钮先读，坏值 fail-fast 于
+        # 任何动土（零 state 目录/数据库连接残留；v2 main.assemble 同位）
+        self.gate_resources = GateResources(
+            self.home, gate_max_concurrent_from_env())
         self.storage = _select_storage(self.home, backend, injector)
         repo = SerialRepo(self.storage, self.write_lock)
         self.repo = repo
@@ -574,7 +629,9 @@ class V3Stack:
             quick_max_files=quick_max_files, quick_max_lines=quick_max_lines,
             lock_wait_s=lock_wait_s, timers=self.timers,  # Req: F145 终态钩
             infra_grace_ms=self._infra_grace_ms,  # Req: F130 宽限兜底
-            roster_path=str(pathlib.Path(home) / ".agora" / "ignore.roster"))
+            roster_path=str(pathlib.Path(home) / ".agora" / "ignore.roster"),
+            resources=self.gate_resources,  # Req: F206 F116 车道真闸
+            spawn_tracker=self.spawns)  # P0-1：与真 Gitx 同登记簿
         self.recover = Recover(repo, face, gitx, self.auth, self.messaging,
                                home=self.home, clock=self.clock)
         self.health = HealthService(repo, face, self.messaging, clock=self.clock,
@@ -586,6 +643,9 @@ class V3Stack:
                               lock=self.write_lock)
         self._enforce = bool(enforce)
         self._gate_q = queue.Queue()
+        self._lanes = {}          # Req: F206 F112 per-repo 车道（懒建懒活）
+        self._lanes_guard = threading.Lock()
+        self._gate_deadline = gate_deadline
         self._started, self._closed = False, False
         self._worker = self._health_thread = None
         self._stop = threading.Event()
@@ -636,28 +696,92 @@ class V3Stack:
             self._gate_q.put(tid)
 
     def _gate_loop(self):
-        # 评审环 B-F2 注：单 gate 消费线程＝_LANE_LIMIT=1 车道互斥的唯一
-        # 保证（gateverify 车道非真实锁）——加第二消费者前须先铺真锁
+        # Req: F206 F112 门按仓分池（v2 transport.httpd consume 平移）：中央
+        # 队列→per-repo 车道懒建懒活（无仓无线程；repo 数实践中有限不设
+        # 上限）——同仓任务经车道串行（仓级交付锁本就同仓互斥）、跨仓任务
+        # 并行进门（槽闸限并发数）；单仓长 verify 不再堵死全部门流量。
+        # 毒丸（除籍任务）审计 gate_crashed 后续行（v2 同款）。
         while True:
             tid = self._gate_q.get()
             try:
-                if tid is not None and not self._closed:
-                    self.gate.run(tid)
-            except Exception as e:  # 门体崩溃留痕（P0-1：无痕 except pass 已废）
-                try:
-                    with self.repo.uow():
-                        self.repo.append_event(Event(
-                            seq=0, ts_ms=self.clock(), actor="gate",
-                            event="gate_crashed", task=tid,
-                            detail={"note": str(e)[:200]}))
-                except Exception:
-                    # 审计面也病（关停竞态/库已关）：stderr 兜底留痕不静默
-                    print(f"agorad-v3 gate crashed on {tid}: {e}",
-                          file=sys.stderr, flush=True)
-            finally:
-                self._gate_q.task_done()
                 if tid is None:
                     break
+                if self._closed:
+                    continue
+                try:
+                    t = self.storage.get_task(tid)
+                except Exception as e:
+                    # 评审环 OCR-2：瞬时读病与除籍分流——留痕真实异常，
+                    # 不与 task not found 混诊
+                    self._gate_crashed(tid, e)
+                    continue
+                if t is None:
+                    self._gate_crashed(tid, "task not found")
+                    continue
+                repo = t.project_dir  # None＝F159 无仓任务：v2 同款 None 键
+                # 车道照路由（gateverify._lane_acquire 对空 repo 自跳车道
+                # 面照跑门体）——不得误诊 task not found 卡死 done
+                try:
+                    with self._lanes_guard:
+                        rq = self._lanes.get(repo)
+                        if rq is None:
+                            rq = queue.Queue()
+                            self._lanes[repo] = rq
+                            try:
+                                threading.Thread(
+                                    target=self._lane_loop, args=(rq, repo),
+                                    daemon=True,
+                                    name=f"v3-gate-{repo}").start()
+                            except Exception:
+                                # 死车道不留册（评审环 W3 验证发现）：线程
+                                # 创建败即撤销注册，重试时重建车道与线程
+                                self._lanes.pop(repo, None)
+                                raise
+                    rq.put(tid)
+                except Exception as e:
+                    # 评审环 W3：车道创建/入队病（线程启动资源耗尽等）不杀
+                    # 分发线程——旧单消费面整段护同口径，留痕后续行
+                    self._gate_crashed(tid, e)
+            finally:
+                self._gate_q.task_done()
+        # 停车哨兵（评审环 OCR-3）：车道创建只发生在本线程——break 即终
+        # 局，此刻补发无新车道可漏；close() 的快照面退化为 join 超时兜底
+        # （双哨兵无害：首个 None 即令车道线程退出，余者随队列回收）
+        with self._lanes_guard:
+            lanes = list(self._lanes.values())
+        for rq in lanes:
+            rq.put(None)
+
+    def _lane_loop(self, rq, repo):
+        # Req: F206 P0-1：车道线程恒经 run_guarded（看门狗＋资源闸——v2
+        # transport.httpd lane_loop 平移）；门体崩溃留痕（gate_crashed）
+        # 不杀线程续行下一任务。close 后残余 tid 不起跑（旧单消费面
+        # not self._closed 同口径）＋哨兵退出（评审环 S1：停车线程回收，
+        # 防 per-stack 线程泄漏）
+        while True:
+            tid = rq.get()
+            try:
+                if tid is None:
+                    break
+                if self._closed:
+                    continue
+                self.gate.run_guarded(tid, deadline=self._gate_deadline)
+            except Exception as e:  # 门体崩溃留痕（无痕 except pass 已废）
+                self._gate_crashed(tid, e)
+            finally:
+                rq.task_done()
+
+    def _gate_crashed(self, tid, note):
+        try:
+            with self.repo.uow():
+                self.repo.append_event(Event(
+                    seq=0, ts_ms=self.clock(), actor="gate",
+                    event="gate_crashed", task=tid,
+                    detail={"note": str(note)[:200]}))
+        except Exception:
+            # 审计面也病（关停竞态/库已关）：stderr 兜底留痕不静默
+            print(f"agorad-v3 gate crashed on {tid}: {note}",
+                  file=sys.stderr, flush=True)
 
     def start_health_thread(self, interval=300):
         def loop():
@@ -703,6 +827,11 @@ class V3Stack:
         self._gate_q.put(None)
         if self._worker is not None:
             self._worker.join(timeout=5)
+        with self._lanes_guard:  # 评审环 S1/OCR-1：车道哨兵——停车线程退出
+            # （分发线程已停无新 tid；在飞 run_guarded 照旧跑完再消费哨兵）
+            lanes = list(self._lanes.values())
+        for rq in lanes:
+            rq.put(None)
         for adapter in (self.dsh, self.pi):  # Req: F184/F191 容器确定性
             # 收口（进程退出 fd 兜底之外，OCR round2 #4：in-process close/
             # rebuild 路径不留活容器）——逐适配器隔离：前者失败不吞后续

@@ -21,13 +21,23 @@ TaskService（bump_fail_streak 单源复用的活证）。
 """
 import json
 import os
+import shutil
+import signal
 import stat
+import subprocess
+import tempfile
+import threading
+import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from agorad import domain
+from agorad import compose, domain
+from agorad.access.gate_resources import GateResources
+from agorad.access.gitx import Gitx
 from agorad.domain import BaseProbe, Credential, GateState, VerifySpec
 from agorad.gateverify import (DiskArtifactSink, DoneReject,
-                               GateVerifyService, classify_failure,
+                               GateVerifyService, SpawnTracker, classify_failure,
                                cmd_dead, with_shell_exports)
 from agorad.messaging import MessagingService
 from agorad.storage import Storage
@@ -869,6 +879,810 @@ class TestUowOutsideRunner(_Base):  # 断言10（runner 调用点必在事务外
         self.green_script()
         self.set_anchor(tid)
         self.assertEqual(self.gate.run(tid), "green")  # 桩内逐调用断言 _depth
+
+
+# ---- Req: F206 F112/F116 门并行＋门看门狗（v2 test_gate_resource.py 与
+# test_gate_watchdog.py A 类锚平移；stale 免判锚已在位
+# test_v3_health_auth.py test_gate_resource_waiting_exempt——引用不复制） ----
+
+
+def _wait_until(fn, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if fn():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _acquire_async(resources, repo):
+    """后台线程取锁（跨对象并发扮多 gate 进程）；box["handle"]＝成功。"""
+    box = {}
+
+    def run():
+        try:
+            box["handle"] = resources.acquire(repo)
+        except BaseException as e:  # noqa: BLE001——失败也是观测面
+            box["error"] = e
+        box["done"] = True
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    return box, th
+
+
+def _proc_alive(pid):
+    """/proc 存在且非僵尸＝活（孤儿被收杀后可能短暂僵尸态——僵尸即已死）。"""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return False
+    return stat.rpartition(")")[2].split()[0] != "Z"
+
+
+class TestSlotSemantics(unittest.TestCase):  # Req: F206 F116 模块级
+    """槽闸模块级语义（真文件真锁；max/序/崩溃回收）——v2
+    TestSlotSemantics 平移（access/gate_resources 本 v2/v3 共用单源）。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="agora-f206-slot-"))
+        self.repo_a = self.tmp / "repoA"
+        self.repo_a.mkdir()
+        (self.tmp / "repoB").mkdir()
+        (self.tmp / "repoC").mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_limit1_cross_repo_serializes(self):  # Req: F116 a
+        res = GateResources(self.tmp, 1)
+        h1 = res.acquire(self.repo_a)
+        box, th = _acquire_async(res, self.tmp / "repoB")
+        self.assertFalse(_wait_until(lambda: box.get("done"), 0.5),
+                         "limit=1 时异仓第二路不得先行")
+        h1.release()
+        th.join(5)
+        self.assertIn("handle", box, f"释放后第二路必须取到锁（{box}）")
+        box["handle"].release()
+
+    def test_limit2_two_parallel_third_waits(self):  # Req: F116 b
+        res = GateResources(self.tmp, 2)
+        h1 = res.acquire(self.repo_a)
+        h2 = res.acquire(self.tmp / "repoB")
+        self.assertIsNotNone(h1.slot)
+        self.assertIsNotNone(h2.slot)
+        self.assertNotEqual(h1.slot, h2.slot, "并行两路须占不同槽")
+        box, th = _acquire_async(res, self.tmp / "repoC")
+        self.assertFalse(_wait_until(lambda: box.get("done"), 0.5),
+                         "limit=2 时第三路必须等待")
+        h1.release()
+        th.join(5)
+        self.assertIn("handle", box)
+        box["handle"].release()
+        h2.release()
+
+    def test_same_repo_serial_across_objects_even_limit_high(self):  # c
+        r1, r2 = GateResources(self.tmp, 3), GateResources(self.tmp, 3)
+        h1 = r1.acquire(self.repo_a)
+        box, th = _acquire_async(r2, self.repo_a)
+        self.assertFalse(_wait_until(lambda: box.get("done"), 0.5),
+                         "同仓恒串行——全局 limit 再高也不可并行")
+        h1.release()
+        th.join(5)
+        self.assertIn("handle", box)
+        box["handle"].release()
+
+    def test_slot_reusable_after_holder_process_killed(self):  # d
+        slot = self.tmp / ".agora" / "gate" / "slot-0.lock"
+        slot.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen(
+            ["python3", "-c",
+             "import fcntl, time\n"
+             f"fh = open({str(slot)!r}, 'a+b')\n"
+             "fcntl.flock(fh.fileno(), fcntl.LOCK_EX)\n"
+             "print('locked', flush=True)\n"
+             "time.sleep(300)"],
+            stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            res = GateResources(self.tmp, 1)
+            box, th = _acquire_async(res, self.tmp / "repoB")
+            self.assertFalse(_wait_until(lambda: box.get("done"), 0.5),
+                             "持有进程活着时槽不得复用")
+            holder.kill()
+            holder.wait(5)
+            th.join(5)
+            self.assertIn("handle", box,
+                          "持有进程被杀后槽必须立即可复用（内核回收 flock）")
+            box["handle"].release()
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+
+    def test_repo_lock_in_git_common_dir(self):  # Req: F116（真 git 仓锚定）
+        repo = self.tmp / "gitrepo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo,
+                       check=True)
+        res = GateResources(self.tmp, 1)
+        h = res.acquire(repo)
+        try:
+            self.assertTrue((repo / ".git" / "agora-gate.lock").is_file(),
+                            "repo 锁须落 git common dir（跨实例同仓共享）")
+        finally:
+            h.release()
+
+    def test_bad_limit_rejected(self):  # Req: F116（模块构造防线）
+        for bad in (0, -1, "2", 1.5, True):
+            with self.assertRaises(ValueError):
+                GateResources(self.tmp, bad)
+
+
+class TestGateMaxEnv(unittest.TestCase):  # Req: F206 F116 旋钮（compose 装配面）
+    """AGORA_GATE_MAX_CONCURRENT 解析：缺省 1、合法生效、坏值 fail-fast
+    （错误带变量名与原值——v2 TestGateMaxEnv 平移，解析件归 compose）。"""
+
+    def test_default_is_1(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AGORA_GATE_MAX_CONCURRENT", None)
+            self.assertEqual(compose.gate_max_concurrent_from_env(), 1)
+
+    def test_valid_value(self):
+        with mock.patch.dict(os.environ, {"AGORA_GATE_MAX_CONCURRENT": "3"}):
+            self.assertEqual(compose.gate_max_concurrent_from_env(), 3)
+
+    def test_bad_values_fail_fast_with_name(self):
+        for bad in ("0", "-2", "abc", "2.5", ""):
+            with mock.patch.dict(os.environ,
+                                 {"AGORA_GATE_MAX_CONCURRENT": bad}):
+                with self.assertRaises(ValueError) as cm:
+                    compose.gate_max_concurrent_from_env()
+                self.assertIn("AGORA_GATE_MAX_CONCURRENT", str(cm.exception))
+                self.assertIn(bad, str(cm.exception),
+                              "错误信息须带原值（合法域可判读）")
+
+
+class TestLaneResources(_Base):  # Req: F206 F116 门级真闸（v2 GateResourceTest 平移）
+    """门级真资源闸：waiting 投影＋fail_streak 冻结＋看门狗预算获锁起算＋
+    同仓串行＋事件字段与幂等释放＋审计病不悬挂＋投影不落盘。"""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp_res = Path(tempfile.mkdtemp(prefix="agora-f206-res-"))
+        self.addCleanup(shutil.rmtree, self.tmp_res, ignore_errors=True)
+        self.gate_release = threading.Event()
+        self.runner_calls = []
+
+    def _gate(self, max_concurrent, runner):
+        # SerialRepo＋RLock＝生产装配形（compose.V3Stack 同款）：车道线程/
+        # 看门狗定时器线程并发 uow 经全局写锁串行——裸 Storage 无锁会嵌套炸
+        store = compose.SerialRepo(self.storage, threading.RLock())
+        self.gate = GateVerifyService(
+            store, self.gitx, runner, messaging=self.messaging,
+            tasksvc=self.tasksvc, anchors=lambda env: self._anchor(env),
+            home=str(self.home.path), clock=self.clock, verify_timeout=60,
+            resources=GateResources(self.tmp_res, max_concurrent))
+        return self.gate
+
+    def _block_runner(self, block_envs):
+        release, calls = self.gate_release, self.runner_calls
+
+        def runner(env_dir, cmd, *, timeout=None, ceiling=None,
+                   on_soft=None):
+            calls.append((str(env_dir), time.monotonic()))
+            if any(str(env_dir).startswith(str(b)) for b in block_envs):
+                release.wait(10)  # 指定 env 门内挂起
+            return 0, "pass"
+
+        return runner
+
+    def _run_async(self, tid, deadline=None):
+        box = {}
+
+        def run():
+            try:
+                box["outcome"] = self.gate.run_guarded(tid,
+                                                       deadline=deadline)
+            except BaseException as e:  # noqa: BLE001
+                box["error"] = e
+
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        return box, th
+
+    def _seed_lr(self, tid, repo):
+        self.seed(tid, env_base=None, project_dir=repo)  # 无 base 探针（v2 同）
+        self.set_anchor(tid)
+
+    def test_waiting_observable_and_fail_streak_frozen(self):  # a/f
+        self._seed_lr("ag-lr1", "/repoA-lr")
+        self._seed_lr("ag-lr2", "/repoB-lr")
+        env1 = "/tmp/envs/ag-lr1"
+        self._gate(1, self._block_runner([env1]))
+        box1, th1 = self._run_async("ag-lr1")
+        self.assertTrue(_wait_until(
+            lambda: any(c[0] == env1 for c in self.runner_calls)),
+            "ag-lr1 应先进门跑 verify")
+        box2, th2 = self._run_async("ag-lr2")
+        self.assertTrue(_wait_until(lambda: (self.gate.lane_projection(
+            "ag-lr2") or {}).get("waiting")),
+            "limit=1 排队中任务行必须呈现 gate_resource.waiting")
+        t2 = self.storage.get_task("ag-lr2")
+        self.assertEqual(t2.state, "done",
+                         "排队任务状态仍为 done（门队列语义）")
+        self.assertEqual(t2.fail_streak, 0, "排队期间不计 fail_streak")
+        self.assertEqual([c for c in self.runner_calls if c[0] != env1],
+                         [], "ag-lr2 不得在获锁前跑 verify")
+        self.gate_release.set()
+        th1.join(10)
+        th2.join(10)
+        self.assertNotIn("error", box1, box1)
+        self.assertNotIn("error", box2, box2)
+        self.assertEqual(box1["outcome"], "green")
+        self.assertEqual(box2["outcome"], "green")
+        proj = self.gate.lane_projection("ag-lr2")
+        self.assertFalse(proj["waiting"])
+        self.assertIn("acquired_at", proj)
+
+    def test_watchdog_budget_starts_after_acquire(self):  # f
+        self._seed_lr("ag-lr3", "/repoA-lr")
+        self._seed_lr("ag-lr4", "/repoB-lr")
+        self._gate(1, self._block_runner(["/tmp/envs/ag-lr3"]))
+        box1, th1 = self._run_async("ag-lr3")
+        _wait_until(lambda: self.runner_calls)
+        # deadline=0.5s 但 ag-lr4 需排队 >0.5s——排队不占预算则不得 overrun
+        box2, th2 = self._run_async("ag-lr4", deadline=0.5)
+        time.sleep(0.8)
+        self.assertTrue((self.gate.lane_projection("ag-lr4") or {})
+                        .get("waiting"), "ag-lr4 应仍在排队")
+        self.gate_release.set()
+        th1.join(10)
+        th2.join(10)
+        self.assertNotIn("error", box2, box2)
+        self.assertEqual(box2["outcome"], "green",
+                         "排队时间不得计入看门狗（预算获锁后起算）")
+        self.assertNotIn("gate_overrun", self.events("ag-lr4"))
+
+    def test_same_repo_serial_at_gate_level(self):  # c
+        self._seed_lr("ag-lr5", "/repoA-lr")
+        self._seed_lr("ag-lr6", "/repoA-lr")
+        self._gate(3, self._block_runner(["/tmp/envs/ag-lr5"]))
+        box1, th1 = self._run_async("ag-lr5")
+        _wait_until(lambda: self.runner_calls)
+        box2, th2 = self._run_async("ag-lr6")
+        self.assertTrue(_wait_until(lambda: (self.gate.lane_projection(
+            "ag-lr6") or {}).get("waiting")),
+            "同仓第二路必须等 repo 锁（呈现 waiting）")
+        self.assertEqual([c for c in self.runner_calls
+                          if c[0] != "/tmp/envs/ag-lr5"], [],
+                         "同仓不得并行进门")
+        self.gate_release.set()
+        th1.join(10)
+        th2.join(10)
+        self.assertNotIn("error", box1, box1)
+        self.assertNotIn("error", box2, box2)
+        self.assertEqual(box2["outcome"], "green")
+
+    def test_events_recorded_with_fields_once_each(self):  # 可观测＋幂等
+        tid = "ag-lr7"
+        self._seed_lr(tid, "/repoA-lr")
+        self._gate(1, self._block_runner([]))
+        box, th = self._run_async(tid)
+        th.join(10)
+        self.assertNotIn("error", box, box)
+        names = self.events(tid)
+        for expected in ("gate_resource_wait", "gate_resource_acquire",
+                         "gate_resource_release"):
+            self.assertIn(expected, names)
+            self.assertEqual(names.count(expected), 1,
+                             f"{expected} 恰一次（lane release 幂等）")
+        by_name = {e.event: e for e in self.storage.events_for_task(tid)
+                   if e.event.startswith("gate_resource")}
+        acq = by_name["gate_resource_acquire"]
+        self.assertEqual(acq.task, tid)
+        self.assertEqual(acq.detail.get("repo"), "/repoA-lr")
+        self.assertEqual(acq.detail.get("limit"), 1)
+        self.assertIn("slot", acq.detail)
+        self.assertIn("duration", acq.detail)
+        self.assertIn("duration", by_name["gate_resource_release"].detail)
+
+    def test_wait_audit_failure_no_ghost_waiting(self):  # 评审轮1锚
+        tid = "ag-lr8"
+        self._seed_lr(tid, "/repoA-lr")
+        self._gate(1, self._block_runner([]))
+        orig = self.storage.append_event
+
+        def boom(ev):
+            if ev.event == "gate_resource_wait":
+                raise OSError("ledger io")
+            return orig(ev)
+
+        with mock.patch.object(self.storage, "append_event", boom):
+            with self.assertRaises(OSError):
+                self.gate.run_guarded(tid)
+        self.assertFalse((self.gate.lane_projection(tid) or {})
+                         .get("waiting"),
+                         "wait 审计败也必须清 waiting 投影——不留幽灵排队")
+
+    def test_release_audit_failure_does_not_mask_success(self):  # 评审轮1锚
+        tid = "ag-lr9"
+        self._seed_lr(tid, "/repoA-lr")
+        self._gate(1, self._block_runner([]))
+        orig = self.storage.append_event
+
+        def boom(ev):
+            if ev.event == "gate_resource_release":
+                raise OSError("ledger io")
+            return orig(ev)
+
+        with mock.patch.object(self.storage, "append_event", boom):
+            outcome = self.gate.run_guarded(tid)  # 释放面观测尽力而为
+        self.assertEqual(outcome, "green", "释放面病不得掩门体结果")
+
+    def test_unlock_failure_swallowed_not_masking(self):
+        # 评审环 W1：flock 解锁/句柄关闭病不外抛——不置换门体原发结果
+        # （docstring 承诺面的 handle 半边；事件面已另有锚）
+        class BadHandle:
+            repo, limit, slot = "/repoA-lr", 1, 0
+
+            def release(self):
+                raise OSError("EIO unlock boom")
+
+        tid = "ag-lr11"
+        self._seed_lr(tid, "/repoA-lr")
+        self._gate(1, self._block_runner([]))
+        res = {"repo": "/repoA-lr", "handle": BadHandle(), "limit": 1,
+               "t0": time.monotonic(), "acquired_at": time.time()}
+        self.gate._lane_release(tid, res)  # 不外抛即承诺成立
+        self.assertFalse((self.gate.lane_projection(tid) or {})
+                         .get("waiting"))
+
+    def test_projection_not_persisted_on_reload(self):
+        tid = "ag-lr10"
+        self._seed_lr(tid, "/repoA-lr")
+        self._gate(1, self._block_runner([]))
+        box, th = self._run_async(tid)
+        th.join(10)
+        self.assertIsNotNone(self.gate.lane_projection(tid))  # 内存投影在
+        reopened = Storage(self.home.state / "agora.db")
+        try:
+            fresh = reopened.get_task(tid)
+            self.assertIsNone(
+                fresh.gate.gate_resource if fresh is not None else None,
+                "F116 瞬态投影不得随行落盘（重启 done 残留重排重建）")
+        finally:
+            reopened.close()
+
+
+class TestSpawnTracker(unittest.TestCase):  # P0-1 登记簿语义（v2 平移）
+    def test_kill_all_marks_and_kills_registered_group(self):
+        tracker = SpawnTracker()
+        tracker.activate()
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        tracker.add(proc.pid)
+        tracker.kill_all()
+        self.assertTrue(tracker.killed())
+        proc.wait(timeout=5)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)  # 整组 SIGKILL
+
+    def test_foreign_thread_spawn_not_registered(self):
+        """非门线程（HTTP 并发 _git）不入册——看门狗不误杀门外进程
+        （同机多 worktree 常态：他任务的进程组永不入本域册）。"""
+        tracker = SpawnTracker()
+        tracker.activate()
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        threading.Thread(target=tracker.add, args=(proc.pid,)).start()
+        time.sleep(0.2)
+        tracker.kill_all()
+        time.sleep(0.2)
+        self.assertIsNone(proc.poll())  # 门外进程不被收杀
+        proc.kill()
+        proc.wait()
+
+    def test_killed_tracker_maps_runner_to_124(self):
+        """看门狗已收杀：runner 让位 124 分类（不伪装 rc=0/质量败）。"""
+        tracker = SpawnTracker()
+        tracker.activate()
+        tracker.kill_all()  # 模拟看门狗先于进程退出触发
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out = compose.subprocess_runner(tmp, "printf ok", timeout=5,
+                                                ceiling=10, tracker=tracker)
+        self.assertEqual(rc, 124)
+        self.assertIn("看门狗", out)
+
+    def test_stale_generation_kill_rejected(self):
+        """评审环 W2：cancel 输给已触发回调——迟到 kill_thread 只认当前
+        域代号，同线程复用后的下一任务域不被陈旧看门狗跨任务误杀。"""
+        tracker = SpawnTracker()
+        tracker.activate()
+        stale_gen = tracker.generation()
+        tracker.deactivate()
+        tracker.activate()  # 同线程下一任务域（单调代号必增）
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        tracker.add(proc.pid)
+        tracker.kill_thread(threading.get_ident(), stale_gen)  # 迟到回调
+        time.sleep(0.2)
+        self.assertIsNone(proc.poll(), "新域进程组不得被陈旧看门狗收杀")
+        self.assertFalse(tracker.killed())  # 也不置 killed 标
+        tracker.kill_thread(threading.get_ident(),
+                            tracker.generation())  # 当代号照杀
+        proc.wait(timeout=5)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+
+
+class TestGitPhaseOverrun(unittest.TestCase):  # R1 blocker 回归（v2 平移）
+    """门体挂在 gitx 阶段（_git 形态）被看门狗收杀——run() 异常路径让位
+    （spawns.killed），终局 blocked/gate_overrun，绝不误弹 reopened 弹回
+    worker。"""
+
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.storage = Storage(self.home.state / "agora.db")
+        self.addCleanup(self.storage.close)
+        self.clock = FakeClock()
+        self.gitx = GitxGateStub()
+        self.oc = OcStub()
+        self.messaging = MessagingService(
+            self.storage, self.oc, home=str(self.home.path),
+            clock=self.clock)
+        self.tasksvc = TaskService(
+            self.storage, self.gitx, self.oc, messaging=self.messaging,
+            home=str(self.home.path), clock=self.clock)
+        self.tracker = SpawnTracker()
+
+    def test_git_phase_kill_routes_blocked_not_reopened(self):
+        class HangingGitx(GitxGateStub):
+            """build_integration 挂在子进程组上（_git 阶段 wedge 确定性
+            替身）：直接子进程退出、孙进程持管道；看门狗杀组解链后 raise
+            （start_new_session 镜像 access.gitx._git 真实契约——pid 即
+            pgid，看门狗 killpg 才收得到孙进程）。"""
+
+            def __init__(self, tracker):
+                super().__init__()
+                self._tk = tracker
+
+            def build_integration(self, target, integration, branch=None):
+                proc = subprocess.Popen(
+                    ["bash", "-c", "sleep 300 & exit 0"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    start_new_session=True)
+                self._tk.add(proc.pid)
+                try:
+                    proc.communicate()  # 孙进程持管道：直到看门狗杀组
+                finally:
+                    self._tk.discard(proc.pid)
+                raise RuntimeError("git: killed by watchdog")
+
+        tid = "ag-go1"
+        row = dict(id=tid, state="done", title=tid, goal="g",
+                   project_dir="/repo", target_branch=BRANCH,
+                   env_dir="/tmp/envs/ag-go1", env_base=None,
+                   dispatcher_sid=DISPATCHER, root_sid=DISPATCHER,
+                   worker_sid=WORKER, chain_depth=1, created_ms=1,
+                   updated_ms=1, commit="a" * 40,
+                   verify=VerifySpec(cmd="true", state="registered",
+                                     registered_by=DISPATCHER,
+                                     registered_at_ms=1))
+        with self.storage.uow():
+            self.storage.upsert_task(domain.Task(**row))
+        gate = GateVerifyService(
+            compose.SerialRepo(self.storage, threading.RLock()),
+            HangingGitx(self.tracker), RunnerStub(script=[]),
+            messaging=self.messaging, tasksvc=self.tasksvc,
+            anchors=lambda env: {"head": "a" * 40, "clean": True},
+            home=str(self.home.path), clock=self.clock, verify_timeout=5,
+            spawn_tracker=self.tracker)
+        gate.run_guarded(tid, deadline=0.5)
+        t = self.storage.get_task(tid)
+        self.assertEqual(t.state, "blocked")  # 绝不 reopened 弹回 worker
+        self.assertEqual(t.delivery.status, "failed")
+        self.assertEqual(t.delivery.error, "gate_overrun")
+        events = self.events_of(tid)
+        self.assertIn("gate_overrun", events)
+        self.assertNotIn("reopened", events)
+
+    def events_of(self, tid):
+        return [e.event for e in self.storage.events_for_task(tid)]
+
+
+class _StackOcStub:
+    """V3Stack 集成段 oc 全脸桩（test_v3_server.OcStub 同形——F206 看门
+    狗/车道池集成件不依赖真 OC）。"""
+
+    def create(self, env, boot, title=None, model=None):
+        return "ses-stack-w"
+
+    def inject(self, sid, text, model=None):
+        return True
+
+    def inject_silent(self, sid, text):
+        return True
+
+    def inject_notify(self, sid, text):
+        return True
+
+    def session(self, sid):
+        return {"time": {"updated": 0, "idle": 0}}
+
+    def alive(self, sid):
+        return True
+
+    def probe(self):
+        return {"oc_version": "stub-oc"}
+
+    def models(self):
+        return ["prov/a"]
+
+
+def _git(args, cwd):
+    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True,
+                       text=True)
+    assert r.returncode == 0, f"git {args}: {r.stderr}"
+    return r
+
+
+class _StackBase(unittest.TestCase):
+    """V3Stack 集成夹具（Req: F206）：真 Gitx＋缺省真 runner（登记簿同
+    域）＋stub oc/锚——v2 test_gate_watchdog 用 assemble+make_server 的
+    v3 对位（车道池＋看门狗全链）。种子行 delivery=None＝legacy 路径（门
+    绿驻留 done——交付收口归 test_v3_gate_delivery 管理面）。"""
+
+    GATE_DEADLINE = None  # 子类注入秒级看门狗（v2 make_server 同缝）
+
+    def setUp(self):
+        self.sandbox = Path(tempfile.mkdtemp(prefix="agora-f206-stack-"))
+        self.addCleanup(shutil.rmtree, self.sandbox, ignore_errors=True)
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.proj = self._repo("proj")
+        self.oc = _StackOcStub()
+        self.gitx = Gitx()
+        self.stack = self._stack()
+
+    def _repo(self, name):
+        d = self.sandbox / name
+        d.mkdir(parents=True)
+        _git(["init", "-q", "-b", "master"], d)
+        _git(["config", "user.email", "t@t"], d)
+        _git(["config", "user.name", "t"], d)
+        _git(["commit", "--allow-empty", "-m", "init"], d)
+        return d
+
+    def _stack(self, **over):
+        kw = dict(oc=self.oc, gitx=self.gitx,
+                  anchor_reader=lambda env: {"head": self._head(env),
+                                             "clean": True},
+                  gate_deadline=self.GATE_DEADLINE)
+        kw.update(over)
+        stack = compose.V3Stack(self.home.path, **kw)
+        stack.start()
+        self.addCleanup(stack.close)
+        return stack
+
+    @staticmethod
+    def _head(repo):
+        return _git(["rev-parse", "HEAD"], repo).stdout.strip()
+
+    def _seed(self, tid, cmd, repo, branch="master"):
+        """真 env worktree＋空提交（contains=False 走完整门链）→done 行。
+        env_base=None＝免 base 探针（v2 test_gate_watchdog 同口径）。"""
+        env = self.gitx.build_env(str(repo), tid, branch)
+        _git(["commit", "--allow-empty", "-m", f"task {tid}"], env)
+        task = domain.Task(
+            id=tid, state="done", title=tid, goal="g",
+            project_dir=str(repo), target_branch=branch, env_dir=env,
+            env_base=None, dispatcher_sid=DISPATCHER, root_sid=DISPATCHER,
+            worker_sid=WORKER, chain_depth=1, created_ms=1, updated_ms=1,
+            commit=self._head(env),
+            verify=VerifySpec(cmd=cmd, state="registered",
+                              registered_by=DISPATCHER, registered_at_ms=1))
+        with self.stack.storage.uow():
+            self.stack.storage.upsert_task(task)
+        return env
+
+    def _events(self, tid):
+        return [e.event for e in self.stack.storage.events_for_task(tid)]
+
+
+class TestGateWatchdogStack(_StackBase):  # P0-1 崩溃/毒丸/收车集成（v2 平移）
+    # 评审环 A-册 Finding-2 根因修复：1.0s 类级硬顶在满载机上会误杀健康
+    # 门链（多 git plumbing＋verify 超秒）——仅 wedge 测试需要秒级，本类
+    # 30s 负载容限
+    GATE_DEADLINE = 30.0
+
+    def test_gate_crashed_audited_and_queue_survives(self):
+        """门体崩溃：①毒丸（除籍任务）——v3 sqlite 事件行 FK 级联随任务行
+        灭，gate_crashed 走 stderr 兜底（v2 JSONL 可持久属实现差）；分发/
+        车道线程存活＝队列续行（真实任务照常过门）。②在册任务门内崩——
+        gate_crashed 审计行落账，同任务重排续行。"""
+        # ① 毒丸：除籍 tid 被处置（stderr 留痕）不炸消费面
+        self.stack.enqueue("t-nope")
+        self._seed("ag-ok1", "true", self.proj)
+        self.stack.enqueue("ag-ok1")
+        self.assertTrue(
+            _wait_until(lambda: "verify_green" in self._events("ag-ok1"),
+                        timeout=30),
+            "毒丸后分发/车道线程存活：真实任务未过门")
+        # ② 在册任务门内崩（wait 审计病注入）：gate_crashed 落账＋车道存活
+        self._seed("ag-cr1", "true", self.proj)
+        orig = self.stack.storage.append_event
+
+        def boom(ev):
+            if ev.event == "gate_resource_wait":
+                raise OSError("ledger io")
+            return orig(ev)
+
+        with mock.patch.object(self.stack.storage, "append_event", boom):
+            self.stack.enqueue("ag-cr1")
+            # 负载容限 30s（A 册评审 Finding-2：满载机器上首轮观测到
+            # 1/8 超时——栈构建＋线程起跑与断言轮询竞争）
+            self.assertTrue(_wait_until(
+                lambda: any(e == "gate_crashed"
+                            for e in self._events("ag-cr1")),
+                timeout=30), "门体崩溃审计行未落账")
+        # 车道线程存活：撤注入后同任务重排（state 仍 done）续行过门
+        self.stack.enqueue("ag-cr1")
+        self.assertTrue(
+            _wait_until(lambda: "verify_green" in self._events("ag-cr1"),
+                        timeout=30),
+            "崩溃后车道线程未续行同任务")
+
+    def test_no_repo_task_routes_to_gate(self):
+        # 评审环 OCR-2：F159 无仓任务（project_dir=None）照路由过门——
+        # v2 None 键车道同款（gateverify 对空 repo 自跳车道面照跑门体）；
+        # 不得误诊 task not found 卡死 done
+        env = self.gitx.build_env(str(self.proj), "ag-nr1")
+        _git(["commit", "--allow-empty", "-m", "task ag-nr1"], env)
+        task = domain.Task(
+            id="ag-nr1", state="done", title="ag-nr1", goal="g",
+            project_dir=None, target_branch=None, env_dir=env,
+            env_base=None, dispatcher_sid=DISPATCHER, root_sid=DISPATCHER,
+            worker_sid=WORKER, chain_depth=1, created_ms=1, updated_ms=1,
+            commit=self._head(env),
+            verify=VerifySpec(cmd="true", state="registered",
+                              registered_by=DISPATCHER, registered_at_ms=1))
+        with self.stack.storage.uow():
+            self.stack.storage.upsert_task(task)
+        self.stack.enqueue("ag-nr1")
+        self.assertTrue(
+            _wait_until(lambda: "gate_enter" in self._events("ag-nr1"),
+                        timeout=30),
+            "无仓任务未入门槛体（误诊 task not found 卡死 done）")
+        self.assertFalse(
+            [e for e in self.stack.storage.events_for_task("ag-nr1")
+             if e.event == "gate_crashed"],
+            "无仓任务不得落 gate_crashed 误诊")
+
+    def test_lane_creation_failure_keeps_dispatcher_alive(self):
+        # 评审环 W3：线程创建病（资源耗尽形态）留痕不杀分发线程——
+        # 撤注入后同任务照常过门（队列不停摆）
+        self._seed("ag-lc1", "true", self.proj)
+
+        class BoomThread:
+            def __init__(self, *a, **k):
+                raise RuntimeError("can't start new thread")
+
+        with mock.patch.object(threading, "Thread", BoomThread):
+            self.stack.enqueue("ag-lc1")
+            self.assertTrue(_wait_until(
+                lambda: any(e == "gate_crashed"
+                            for e in self._events("ag-lc1")),
+                timeout=10), "车道创建病未留痕")
+        self.stack.enqueue("ag-lc1")
+        self.assertTrue(
+            _wait_until(lambda: "verify_green" in self._events("ag-lc1"),
+                        timeout=30),
+            "分发线程被车道创建病杀死：同任务未过门")
+
+    def test_close_retires_lane_threads(self):
+        # 评审环 S1/OCR-1：close 哨兵排空——车道线程消费哨兵退出，
+        # per-stack 线程不泄漏（分发线程名恰为 "v3-gate"，车道带路径后缀）
+        self._seed("ag-cc1", "true", self.proj)
+        self.stack.enqueue("ag-cc1")
+        self.assertTrue(
+            _wait_until(lambda: "verify_green" in self._events("ag-cc1"),
+                        timeout=30))
+        lanes = [t for t in threading.enumerate()
+                 if t.name.startswith("v3-gate-")]
+        self.assertTrue(lanes, "车道线程应在册")
+        self.stack.close()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline \
+                and any(t.is_alive() for t in lanes):
+            time.sleep(0.05)
+        self.assertFalse(any(t.is_alive() for t in lanes),
+                         "close 后车道线程应消费哨兵退出（不泄漏）")
+
+
+class TestGateWatchdogWedge(_StackBase):  # P0-1 wedge 集成四联（v2 平移）
+    GATE_DEADLINE = 1.0  # 秒级硬顶：wedge 形态必需（t1 挂死 300s 孙进程）
+
+    def test_watchdog_kills_orphan_group_unblocks_queue(self):
+        # t1＝挂死步：直接子进程即刻退出、孙进程 sleep 持 stdout 管道
+        # （wedge 形态）；runner 预算缺省 300s——看门狗 1.0s 先触发。
+        env1 = self._seed("ag-wd1",
+                          "sleep 300 & echo $! > grandchild.pid; exit 0",
+                          self.proj)
+        self._seed("ag-wd2", "true", self.proj)  # t2＝健康步：同仓同车道排队
+        self.stack.enqueue("ag-wd1")
+        self.stack.enqueue("ag-wd2")
+        # (c) 车道续行：t2 走完整门（legacy 行绿——verify_green 落审计）
+        self.assertTrue(
+            _wait_until(lambda: "verify_green" in self._events("ag-wd2"),
+                        timeout=30),
+            "wedged t1 未解卡：t2 从未走完门")
+        # (b) t1 终局 blocked＋delivery failed error=gate_overrun
+        t1 = self.stack.storage.get_task("ag-wd1")
+        self.assertEqual(t1.state, "blocked")
+        self.assertEqual(t1.delivery.status, "failed")
+        self.assertEqual(t1.delivery.error, "gate_overrun")
+        self.assertIn("gate_overrun", self._events("ag-wd1"))
+        # (a) 看门狗在注入 deadline 量级触发（1.0s ＜ runner 硬顶 1200s）
+        overrun = [e for e in self.stack.storage.events_for_task("ag-wd1")
+                   if e.event == "gate_overrun"]
+        self.assertEqual(len(overrun), 1)
+        # (d) 孙进程被进程组杀净（孤儿已死，无 300s 残留）
+        pidfile = Path(env1) / "grandchild.pid"
+        self.assertTrue(_wait_until(pidfile.exists, timeout=10))
+        grandchild = int(pidfile.read_text().strip())
+        self.assertTrue(_wait_until(lambda: not _proc_alive(grandchild),
+                                    timeout=10),
+                        f"孙进程 {grandchild} 未被进程组收杀")
+
+
+class TestLanePool(_StackBase):  # Req: F206 F112 车道池（compose 装配面）
+    """两仓并行（槽≥2 握手互证）＋同仓恒串行——v2 TestGateLanes 断言面的
+    V3Stack 级对位。"""
+
+    def setUp(self):
+        with mock.patch.dict(os.environ,
+                             {"AGORA_GATE_MAX_CONCURRENT": "2"}):
+            super().setUp()
+
+    def test_cross_repo_parallel_with_two_slots(self):
+        repo_b = self._repo("projB")
+        marks = self.sandbox / "marks"
+        marks.mkdir()
+        # 双向握手：各自先落自己的标记再等对方标记——串行即双双超时红
+        a = (f"touch {marks}/A; i=0; "
+             f"while [ ! -f {marks}/B ] && [ $i -lt 100 ]; do "
+             f"sleep 0.05; i=$((i+1)); done; [ -f {marks}/B ]")
+        b = (f"touch {marks}/B; i=0; "
+             f"while [ ! -f {marks}/A ] && [ $i -lt 100 ]; do "
+             f"sleep 0.05; i=$((i+1)); done; [ -f {marks}/A ]")
+        self._seed("ag-pp1", a, self.proj)
+        self._seed("ag-pp2", b, repo_b)
+        self.stack.enqueue("ag-pp1")
+        self.stack.enqueue("ag-pp2")
+        for tid in ("ag-pp1", "ag-pp2"):
+            self.assertTrue(
+                _wait_until(lambda t=tid: "verify_green" in self._events(t),
+                            timeout=30),
+                f"{tid} 未过门——跨仓应并行（槽=2）")
+
+    def test_same_repo_serializes(self):
+        marks = self.sandbox / "marks2"
+        marks.mkdir()
+        s1 = f"touch {marks}/start; sleep 1.2; touch {marks}/done"
+        s2 = f"[ -f {marks}/done ]"  # 仅在 s1 verify 完成后才绿
+        self._seed("ag-ss1", s1, self.proj)
+        self._seed("ag-ss2", s2, self.proj)
+        self.stack.enqueue("ag-ss1")
+        self.stack.enqueue("ag-ss2")
+        for tid in ("ag-ss1", "ag-ss2"):
+            self.assertTrue(
+                _wait_until(lambda t=tid: "verify_green" in self._events(t),
+                            timeout=30),
+                f"{tid} 未过门")
+        # 同仓恒串行（槽=2 也不放宽）：s2 的 verify 只能在 s1 verify 落
+        # done 标记后起步——若并行则 s2 红弹（verify_green 缺席即上方已败）
+
+    def test_stack_startup_rejects_bad_knob(self):
+        with mock.patch.dict(os.environ,
+                             {"AGORA_GATE_MAX_CONCURRENT": "abc"}):
+            with self.assertRaises(ValueError):
+                compose.V3Stack(self.home.path, oc=self.oc, gitx=self.gitx)
 
 
 if __name__ == "__main__":
