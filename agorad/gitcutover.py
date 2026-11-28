@@ -61,9 +61,9 @@ def _open_store(home):
 
 
 def _ledger(st: GitStore, extra_counts) -> dict:
-    """记账快照 canonical JSON 体：tasks/timers/cursors/receipts 可用
-    投影全量（GitStore 无 approvals 面——如实缺席不伪造）；credentials
-    面不入（canonical 只含摘要＋键位，外部 secret 内容禁出）。"""
+    """记账快照 canonical JSON 体：tasks/timers/approvals/cursors/receipts
+    可用投影全量（Req: F210 补 approvals 面——SQLite _ledger 同形）；
+    credentials 面不入（canonical 只含摘要＋键位，外部 secret 内容禁出）。"""
 
     def plain(obj):  # 枚举落 .value（JSON 可载）
         return {**dataclasses.asdict(obj), "state": obj.state.value}
@@ -72,6 +72,7 @@ def _ledger(st: GitStore, extra_counts) -> dict:
         "schema": 3,
         "tasks": [dataclasses.asdict(t) for t in st.tasks_all()],
         "timers": [plain(x) for x in st.timers_all()],
+        "approvals": [plain(x) for x in st.approvals_all()],
         "cursors": {c.sid: c.last_read_ms for c in st.cursors_all()},
         "receipts": [dataclasses.asdict(r) for r in st.receipts_all()],
         "counts": extra_counts,

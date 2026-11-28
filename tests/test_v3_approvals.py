@@ -1,0 +1,754 @@
+"""Req: F210 — v3 approvals 服务（opencode-agora v3 Phase 2-T16，设计 §7）。
+
+断言清单（任务页 ag-724763，逐条机械判定）：
+1 契约校验：business_action 1-256 可打印必填；reason ≤2000 可打印；
+  timeout_seconds 1-24h（缺省 30min 归 contracts）；approval_key ≤200；
+  task 须存在且在案（缺 task 400）；终态任务拒收（409）；每 session ≤8
+  pending；approval_key 幂等（(task,key) 命名空间——同键同载荷返原
+  approval、异载荷 409；timer 同款口径）。
+2 权限：request＝worker 限本任务、dispatcher 归属终审、root 放行（timer
+  F145 同口径）；reply＝任务归属 dispatcher 或 root（worker 永拒）；
+  越权拒＋auth_denied 审计。
+3 状态机：request→pending＋WAKE 通知 dispatcher；reply→resolving（记
+  attempted_decision）→approved/rejected＋消息回流 requester（信封首行带
+  approval id）；reject 同 session 连带 rejected_sibling；过期（pending/
+  resolving 过 deadline）→expired＋连带 expired_sibling；孤儿五类 reason
+  （task_cancel/worker_rebind/session_deleted 自动检测；oc_restart/
+  backend_unavailable 显式 orphan()）。
+4 崩溃恢复：resolving 窗 kill（failpoint）→新服务实例 sweep 对账——按
+  attempted_decision 补落终态恰一次、消息 dedup 不双投、零双落账；
+  resolving 无 attempted_decision 回 pending 可重试。
+5 幂等：同键重发返原 approval；同 decision reply 重放幂等返原行；异
+  decision 重放 409 不伪造。
+6 git 对象族：objects/approvals/<bucket>/<id>/<v>.json 版本族落盘＋重放
+  实体还原＋族闭合 fail-closed（坏头/错型/坏 JSON 拒开）。
+7 /v3 端点真接线（501 占位清零——test_v3_server/test_v3_timers 断言随本
+  单翻转）；gitcutover ledger approvals 投影（test_v3_git_cutover 断言
+  随本单翻转）。
+"""
+import json
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+from agorad import compose, contracts, serverv3
+from agorad.domain import Approval, ApprovalState, Credential, Task
+from agorad.messaging import MessagingService
+from agorad.storage import Storage
+from agorad.approvalsvc import (ApprovalService, EV_DENIED,
+                                 SESSION_PENDING_MAX)
+from tests import v3_harness as harness
+from tests.test_v3_server import AnchorStub, C, GitxStub, RunnerStub
+
+DISPATCHER, WORKER, WORKER2, ROOT = "ses-d1", "ses-w1", "ses-w2", "root"
+REPLY_WINDOW = ("approval_reply", "after")  # 崩窗：resolving 已落、终态未落
+
+
+def mk_task(tid="ag-t01", **over):
+    base = dict(id=tid, state="running", title="t", goal="g", root_sid=ROOT,
+                dispatcher_sid=DISPATCHER, worker_sid=WORKER, created_ms=1,
+                updated_ms=2)
+    base.update(over)
+    return Task(**base)
+
+
+class OcStub:
+    """OC 桩（test_v3_timers 同款单测内联形态）。"""
+
+    def __init__(self, mode=None):
+        self.calls, self.mode = [], mode
+
+    def _rec(self, channel, sid, text):
+        self.calls.append((channel, sid, text))
+        if self.mode == "raise":
+            raise RuntimeError("oc down")
+        return self.mode != "false"
+
+    def inject(self, sid, text, model=None):
+        return self._rec("inject", sid, text)
+
+    def inject_silent(self, sid, text):
+        return self._rec("silent", sid, text)
+
+    def inject_notify(self, sid, text):
+        return self._rec("notify", sid, text)
+
+
+class FakeClock:
+    def __init__(self, ms=1_000_000):
+        self.ms = ms
+
+    def __call__(self):
+        return self.ms
+
+    def advance(self, delta_ms):
+        self.ms += delta_ms
+
+
+class _SvcBase(unittest.TestCase):
+    """服务级基座：真 Storage＋真 Messaging（OC 桩）＋注入钟＋failpoints。"""
+
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.injector = (harness.FaultInjector()
+                         .register("uow").register("dispatch")
+                         .register("approval_request")
+                         .register("approval_reply"))
+        self.clock = FakeClock()
+        self.oc = OcStub()
+        self.storage = Storage(self.home.state / "agora.db",
+                               injector=self.injector)
+        self.addCleanup(self.storage.close)
+        self.repo = compose.SerialRepo(self.storage, threading.RLock())
+        self.messaging = MessagingService(
+            self.repo, self.oc, home=str(self.home.path),
+            clock=self.clock, injector=self.injector)
+        self.svc = ApprovalService(self.repo, self.messaging,
+                                   clock=self.clock, injector=self.injector)
+        self.seed_cred(WORKER)
+        self.seed_cred(DISPATCHER)
+
+    # ---- 助手 ----
+
+    def seed_task(self, tid="ag-t01", **over):
+        with self.storage.uow():
+            self.storage.upsert_task(mk_task(tid, **over))
+        return tid
+
+    def seed_cred(self, sid, task_id=None):
+        with self.storage.uow():
+            self.storage.put_credential(Credential(
+                sid=sid, token=f"tok-{sid}", task_id=task_id, created_ms=1))
+
+    def drop_cred(self, sid):
+        with self.storage.uow():
+            self.storage.delete_credential(sid)
+
+    def req(self, tid="ag-t01", ba="deploy-prod", reason="上生产",
+            timeout=None, key=None, actor=WORKER, role="worker"):
+        params = {"task": tid, "business_action": ba}
+        if reason is not None:
+            params["reason"] = reason
+        if timeout is not None:
+            params["timeout_seconds"] = timeout
+        if key is not None:
+            params["approval_key"] = key
+        return self.svc.request(actor, role, params)
+
+    def reply(self, aid, decision="approve", reason=None, actor=DISPATCHER,
+              role="dispatcher"):
+        return self.svc.reply(actor, role, aid, decision, reason)
+
+    def messages(self, to_sid):
+        return [m for m in self.storage.messages_all()
+                if m.to_sid == to_sid]
+
+    def events(self, name):
+        return [e for e in self.storage.events_all() if e.event == name]
+
+
+class TestContractValidation(_SvcBase):  # 断言1
+
+    def test_business_action_required_and_bounds(self):
+        self.seed_task()
+        for bad in ("", " " * 257, "a\nb"):
+            with self.assertRaises(contracts.ContractError) as cm:
+                self.req(ba=bad)
+            self.assertEqual(cm.exception.code, "invalid_argument", repr(bad))
+
+    def test_reason_bounds(self):
+        self.seed_task()
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.req(reason="r" * 2001)
+        self.assertEqual(cm.exception.code, "invalid_argument")
+
+    def test_timeout_bounds_and_default(self):
+        self.seed_task()
+        for bad in (0, -5, 86401):
+            with self.assertRaises(contracts.ContractError) as cm:
+                self.req(timeout=bad)
+            self.assertEqual(cm.exception.code, "invalid_argument",
+                             repr(bad))
+        r = self.req(timeout=86400)
+        self.assertEqual(r["deadline_ms"], self.clock.ms + 86_400_000)
+        r = self.req()
+        self.assertEqual(r["deadline_ms"],
+                         self.clock.ms
+                         + contracts.APPROVAL_TIMEOUT_DEFAULT_S * 1000)
+
+    def test_approval_key_bounds(self):
+        self.seed_task()
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.req(key="k" * 201)
+        self.assertEqual(cm.exception.code, "invalid_argument")
+
+    def test_task_must_exist_and_be_present(self):
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.req(tid="ag-nope")
+        self.assertEqual(cm.exception.code, "not_found")
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.svc.request(WORKER, "worker", {"business_action": "x"})
+        self.assertEqual(cm.exception.code, "invalid_argument")
+
+    def test_terminal_task_rejected(self):
+        for state in ("merged", "closed", "cancelled"):
+            self.seed_task(state=state)
+            with self.assertRaises(contracts.ContractError) as cm:
+                self.req()
+            self.assertEqual(cm.exception.code, "conflict", state)
+
+    def test_max_pending_per_session(self):
+        self.seed_task()
+        for i in range(SESSION_PENDING_MAX):
+            self.assertIn("approval", self.req(ba=f"act-{i}"))
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.req(ba="act-over")
+        self.assertEqual(cm.exception.code, "conflict")
+
+    def test_key_idempotent_same_payload_returns_original(self):
+        self.seed_task()
+        first = self.req(key="k1", ba="deploy")
+        again = self.req(key="k1", ba="deploy")
+        self.assertEqual(first["approval"], again["approval"])
+        self.assertEqual(len(self.storage.approvals_all()), 1)
+
+    def test_key_idempotent_returns_current_state(self):
+        self.seed_task()
+        first = self.req(key="k1")
+        self.reply(first["approval"], "reject")
+        again = self.req(key="k1")
+        self.assertEqual(again["approval"], first["approval"])
+        self.assertEqual(again["status"], "rejected")
+
+    def test_key_retry_at_full_pending_returns_original(self):
+        self.seed_task()
+        first = self.req(key="k1")
+        for i in range(SESSION_PENDING_MAX - 1):
+            self.req(ba=f"act-{i}")
+        again = self.req(key="k1")
+        self.assertEqual(again["approval"], first["approval"])
+
+    def test_key_conflict_on_different_payload(self):
+        self.seed_task()
+        self.req(key="k1", ba="deploy")
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.req(key="k1", ba="rollback")
+        self.assertEqual(cm.exception.code, "conflict")
+
+    def test_key_namespace_scoped_per_task(self):
+        self.seed_task("ag-t01")
+        self.seed_task("ag-t02")
+        a = self.req(tid="ag-t01", key="k1")
+        b = self.req(tid="ag-t02", key="k1")
+        self.assertNotEqual(a["approval"], b["approval"])
+
+
+class TestPermissions(_SvcBase):  # 断言2
+
+    def test_request_matrix(self):
+        self.seed_task("ag-own")
+        self.seed_task("ag-other", worker_sid=WORKER2,
+                       dispatcher_sid="ses-d2")
+        self.assertIn("approval", self.req(tid="ag-own"))
+        self.assertIn("approval",
+                      self.req(tid="ag-own", actor=DISPATCHER,
+                               role="dispatcher"))
+        self.assertIn("approval",
+                      self.req(tid="ag-other", actor=ROOT, role="root"))
+        for actor, role, tid in ((WORKER, "worker", "ag-other"),
+                                 (WORKER2, "worker", "ag-own"),
+                                 (DISPATCHER, "dispatcher", "ag-other")):
+            with self.assertRaises(contracts.ContractError) as cm:
+                self.req(tid=tid, actor=actor, role=role)
+            self.assertEqual(cm.exception.code, "forbidden", (actor, tid))
+
+    def test_request_denial_audited(self):
+        self.seed_task("ag-own")
+        self.seed_task("ag-other", worker_sid=WORKER2)
+        with self.assertRaises(contracts.ContractError):
+            self.req(tid="ag-other")
+        self.assertTrue(self.events(EV_DENIED))
+
+    def test_reply_matrix(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        self.assertIn("status", self.reply(aid, "approve", actor=ROOT,
+                                           role="root"))
+        aid2 = self.req(ba="act2")["approval"]
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.reply(aid2, actor=WORKER, role="worker")
+        self.assertEqual(cm.exception.code, "forbidden")
+        aid3 = self.req(ba="act3")["approval"]
+        with self.assertRaises(contracts.ContractError):
+            self.reply(aid3, actor=WORKER2, role="dispatcher")
+        self.assertGreaterEqual(len(self.events(EV_DENIED)), 2)
+
+
+class TestFullChain(_SvcBase):  # 正常路径（断言3）
+
+    def test_request_registers_and_notifies_dispatcher(self):
+        self.seed_task()
+        r = self.req(reason="上生产", key="k1")
+        aid = r["approval"]
+        self.assertEqual(r["status"], "pending")
+        ap = self.storage.get_approval(aid)
+        self.assertEqual(ap.requester_sid, WORKER)
+        self.assertEqual(ap.backend, "protocol")
+        self.assertEqual(ap.question, "deploy-prod")
+        self.assertEqual(ap.metadata["approval_key"], "k1")
+        self.assertIsNone(ap.attempted_decision)
+        self.assertTrue(self.events("approval_created"))
+        [ask] = self.messages(DISPATCHER)
+        self.assertEqual(ask.kind, "approval")
+        self.assertEqual(ask.dedup_key, f"approval-ask:{aid}")
+        self.assertTrue(ask.body.decode("utf-8").startswith(
+            f"[agora] approval {aid}"))
+
+    def test_reply_approve_full_chain(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        r = self.reply(aid, "approve", reason="准了")
+        self.assertEqual(r, {"approval": aid, "status": "approved"})
+        ap = self.storage.get_approval(aid)
+        self.assertIs(ap.state, ApprovalState.APPROVED)
+        self.assertEqual(ap.attempted_decision, "approved")
+        self.assertEqual(ap.resolved_ms, self.clock.ms)
+        [ev] = self.events("approval_decided")
+        self.assertEqual(ev.detail["approval"], aid)
+        [dec] = self.messages(WORKER)
+        self.assertEqual(dec.kind, "approval")
+        self.assertEqual(dec.dedup_key, f"approval:{aid}")
+        self.assertIn(b"approve", dec.body)
+        self.assertEqual(self.oc.calls[-1][1], WORKER)  # WAKE 通道注入
+
+    def test_reply_reject_records_reason(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        self.reply(aid, "reject", reason="风险太高")
+        ap = self.storage.get_approval(aid)
+        self.assertIs(ap.state, ApprovalState.REJECTED)
+        self.assertIn("风险太高".encode("utf-8"),
+                      self.messages(WORKER)[0].body)
+
+    def test_reply_wins_over_unswept_deadline(self):
+        self.seed_task()
+        aid = self.req(timeout=60)["approval"]
+        self.clock.advance(120_000)  # 过线但未扫——reply 优先（设计 §7）
+        r = self.reply(aid, "approve")
+        self.assertEqual(r["status"], "approved")
+
+    def test_reply_replay_same_decision_idempotent(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        first = self.reply(aid, "approve")
+        again = self.reply(aid, "approve")
+        self.assertEqual(first, again)
+        self.assertEqual(len(self.messages(WORKER)), 1)  # 不双投
+
+    def test_reply_conflict_on_different_decision(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        self.reply(aid, "approve")
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.reply(aid, "reject")
+        self.assertEqual(cm.exception.code, "conflict")
+
+    def test_reply_not_found(self):
+        self.seed_task()
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.reply("ap-nope")
+        self.assertEqual(cm.exception.code, "not_found")
+
+
+class TestSiblings(_SvcBase):  # 同 session 连带（断言3）
+
+    def test_reject_cascades_rejected_sibling(self):
+        self.seed_task()
+        a1 = self.req(ba="act-1")["approval"]
+        a2 = self.req(ba="act-2")["approval"]
+        self.reply(a1, "reject")
+        self.assertIs(self.storage.get_approval(a2).state,
+                      ApprovalState.REJECTED_SIBLING)
+        bodies = [m.body.decode("utf-8") for m in self.messages(WORKER)]
+        self.assertTrue(any(f"approval {a2} rejected_sibling" in x
+                            for x in bodies))
+        [ev] = self.events("approval_decided")
+        self.assertEqual(ev.detail["siblings"], [a2])
+
+    def test_expiry_cascades_expired_sibling(self):
+        self.seed_task()
+        a1 = self.req(ba="act-1", timeout=60)["approval"]
+        a2 = self.req(ba="act-2", timeout=3600)["approval"]
+        self.clock.advance(120_000)
+        self.svc.sweep()
+        self.assertIs(self.storage.get_approval(a1).state,
+                      ApprovalState.EXPIRED)
+        self.assertIs(self.storage.get_approval(a2).state,
+                      ApprovalState.EXPIRED_SIBLING)
+
+
+class TestExpiry(_SvcBase):  # 断言3
+
+    def test_pending_expires_after_deadline(self):
+        self.seed_task()
+        aid = self.req(timeout=60)["approval"]
+        self.assertEqual(self.svc.sweep(), 0)  # 未到线零动作
+        self.clock.advance(61_000)
+        self.assertEqual(self.svc.sweep(), 1)
+        ap = self.storage.get_approval(aid)
+        self.assertIs(ap.state, ApprovalState.EXPIRED)
+        self.assertEqual(ap.resolved_ms, self.clock.ms)
+        self.assertTrue(self.events("approval_expired"))
+        [dec] = self.messages(WORKER)
+        self.assertIn(b"expired", dec.body)
+        self.assertEqual(self.svc.sweep(), 0)  # 幂等：二扫零进展
+
+    def test_resolving_expires_at_deadline(self):
+        self.seed_task()
+        aid = self.req(timeout=60)["approval"]
+        with self.storage.uow():  # 手工落 resolving 无 decision（崩窗残态）
+            ap = self.storage.get_approval(aid)
+            self.storage.upsert_approval(Approval(
+                **{**vars(ap), "state": ApprovalState.RESOLVING}))
+        self.clock.advance(61_000)
+        self.svc.sweep()
+        self.assertIs(self.storage.get_approval(aid).state,
+                      ApprovalState.EXPIRED)
+
+
+class TestOrphans(_SvcBase):  # 孤儿五类（断言3）
+
+    def test_task_terminal_orphans_task_cancel(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        with self.storage.uow():
+            self.storage.upsert_task(mk_task(state="cancelled"))
+        self.assertEqual(self.svc.sweep(), 1)
+        ap = self.storage.get_approval(aid)
+        self.assertIs(ap.state, ApprovalState.ORPHANED)
+        self.assertEqual(ap.orphan_reason, "task_cancel")
+        self.assertTrue(self.events("approval_orphaned"))
+
+    def test_worker_rebind_orphans(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        with self.storage.uow():
+            self.storage.upsert_task(mk_task(worker_sid=WORKER2))
+        self.svc.sweep()
+        self.assertEqual(self.storage.get_approval(aid).orphan_reason,
+                         "worker_rebind")
+
+    def test_session_deleted_orphans(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        self.drop_cred(WORKER)
+        self.svc.sweep()
+        self.assertEqual(self.storage.get_approval(aid).orphan_reason,
+                         "session_deleted")
+        self.assertIn(b"orphaned", self.messages(WORKER)[0].body)
+
+    def test_task_cancel_wins_over_session_deleted(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        self.drop_cred(WORKER)
+        with self.storage.uow():
+            self.storage.upsert_task(mk_task(state="merged"))
+        self.svc.sweep()
+        self.assertEqual(self.storage.get_approval(aid).orphan_reason,
+                         "task_cancel")
+
+    def test_explicit_orphan_oc_restart_and_backend_unavailable(self):
+        self.seed_task()
+        a1 = self.req(ba="act-1")["approval"]
+        a2 = self.req(ba="act-2")["approval"]
+        self.assertEqual(self.svc.orphan(WORKER, "oc_restart"), 2)
+        self.assertEqual(self.storage.get_approval(a1).orphan_reason,
+                         "oc_restart")
+        self.assertEqual(self.storage.get_approval(a2).orphan_reason,
+                         "oc_restart")
+        a3 = self.req(ba="act-3")["approval"]
+        self.svc.orphan(WORKER, "backend_unavailable")
+        self.assertEqual(self.storage.get_approval(a3).orphan_reason,
+                         "backend_unavailable")
+        self.assertEqual(len(self.events("approval_orphaned")), 3)
+
+    def test_orphan_invalid_reason_rejected(self):
+        self.seed_task()
+        with self.assertRaises(ValueError):
+            self.svc.orphan(WORKER, "bogus_reason")
+
+
+class TestCrashRecovery(_SvcBase):  # 崩窗（断言4）
+
+    def test_crash_before_reply_uow_zero_residue(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        self.injector.arm("approval_reply", "before")
+        with self.assertRaises(harness.FaultInjected):
+            self.reply(aid, "approve")
+        self.assertIs(self.storage.get_approval(aid).state,
+                      ApprovalState.PENDING)  # uow 原子：零残留
+        self.injector.disarm("approval_reply")
+        self.assertEqual(self.reply(aid, "approve")["status"], "approved")
+
+    def test_crash_in_resolving_window_reconciled_exactly_once(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        self.injector.arm(*REPLY_WINDOW)
+        with self.assertRaises(harness.FaultInjected):
+            self.reply(aid, "approve")  # resolving 已落、终态未落
+        self.injector.disarm("approval_reply")
+        # 重启对账：新服务实例（同仓）sweep 补落终态恰一次
+        svc2 = ApprovalService(self.repo, self.messaging, clock=self.clock)
+        self.assertEqual(svc2.sweep(), 1)
+        ap = self.storage.get_approval(aid)
+        self.assertIs(ap.state, ApprovalState.APPROVED)
+        self.assertTrue(self.events("approval_reconciled"))
+        resolution = [m for m in self.messages(WORKER)
+                      if m.dedup_key == f"approval:{aid}"]
+        self.assertEqual(len(resolution), 1)  # 不双投
+        self.assertEqual(svc2.sweep(), 0)  # 不双落账：二扫零进展
+        self.assertEqual(len(self.events("approval_decided")), 1)
+
+    def test_resolving_without_decision_backs_to_pending(self):
+        self.seed_task()
+        aid = self.req()["approval"]
+        with self.storage.uow():
+            ap = self.storage.get_approval(aid)
+            self.storage.upsert_approval(Approval(
+                **{**vars(ap), "state": ApprovalState.RESOLVING}))
+        self.svc.sweep()
+        self.assertIs(self.storage.get_approval(aid).state,
+                      ApprovalState.PENDING)  # 可重试
+        self.assertTrue(self.events("approval_reconciled"))
+
+    def test_crash_before_request_uow_zero_residue(self):
+        self.seed_task()
+        self.injector.arm("approval_request", "before")
+        with self.assertRaises(harness.FaultInjected):
+            self.req()
+        self.injector.disarm("approval_request")
+        self.assertEqual(self.storage.approvals_all(), [])  # 零半写
+        self.assertEqual(self.messages(DISPATCHER), [])
+
+
+class TestGitStoreFamily(unittest.TestCase):  # git 对象族（断言6）
+
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.clock = FakeClock()
+        self.oc = OcStub()
+        self.store = harness.make_store(self.home, "git")
+        self.addCleanup(self.store.close)
+        self.repo = compose.SerialRepo(self.store, threading.RLock())
+        self.messaging = MessagingService(
+            self.repo, self.oc, home=str(self.home.path),
+            clock=self.clock)
+        self.svc = ApprovalService(self.repo, self.messaging,
+                                   clock=self.clock)
+
+    def _seed(self):
+        # 凭据外部 secret 先落盘（git put_credential fail-closed 铁则）
+        for sid, tok in ((WORKER, "tok-w"), (DISPATCHER, "tok-d")):
+            self.home.write_credential(sid, tok)
+        with self.store.uow():
+            self.store.upsert_task(mk_task())
+            self.store.put_credential(Credential(
+                sid=WORKER, token="tok-w", created_ms=1))
+            self.store.put_credential(Credential(
+                sid=DISPATCHER, token="tok-d", created_ms=1))
+
+    def test_full_chain_on_git_backend_replays(self):
+        self._seed()
+        r = self.svc.request(WORKER, "worker", {
+            "task": "ag-t01", "business_action": "deploy", "reason": "r"})
+        aid = r["approval"]
+        self.svc.reply(DISPATCHER, "dispatcher", aid, "approve")
+        self.assertIs(self.store.get_approval(aid).state,
+                      ApprovalState.APPROVED)
+        # 重开重放：实体还原（族闭合）
+        self.store.close()
+        st2 = harness.make_store(self.home, "git")
+        self.addCleanup(st2.close)
+        ap = st2.get_approval(aid)
+        self.assertIsNotNone(ap)
+        self.assertIs(ap.state, ApprovalState.APPROVED)
+        self.assertEqual(ap.attempted_decision, "approved")
+
+    def test_objects_family_paths_and_versions(self):
+        self._seed()
+        r = self.svc.request(WORKER, "worker", {
+            "task": "ag-t01", "business_action": "deploy"})
+        aid = r["approval"]
+        self.svc.reply(DISPATCHER, "dispatcher", aid, "approve")
+        obs = harness.GitJournalObserver(self.home.state)
+        paths = obs.paths()
+        fam = [p for p in paths if p.startswith("objects/approvals/")]
+        self.assertEqual(len(fam), 3, fam)  # pending/resolving/approved 三版
+        self.assertTrue(all(p.endswith(".json") for p in fam))
+        self.assertTrue(all(f"/{aid}/" in p for p in fam))
+        self.assertTrue(obs.additions_only())
+
+    def test_replay_family_closure_fail_closed(self):
+        from tests.test_v3_gitstore import _head_files, _mutate_head
+        self._seed()
+        self.svc.request(WORKER, "worker", {
+            "task": "ag-t01", "business_action": "deploy"})
+        files = _head_files(self.home.state)
+        [ap_path] = [p for p in files if p.startswith("objects/approvals/")]
+        obj = json.loads(
+            harness.GitJournalObserver(self.home.state).blob(
+                files[ap_path]))
+        obj["id"] = "ap-other"  # 内容 id 与路径 id 不符
+        _mutate_head(self.home.state, {ap_path: json.dumps(obj).encode()})
+        with self.assertRaises(Exception):  # JournalCorruptionError 族
+            harness.make_store(self.home, "git")
+        # 坏 JSON 同族拒开
+        _mutate_head(self.home.state, {ap_path: b"<<<not json"})
+        with self.assertRaises(Exception):
+            harness.make_store(self.home, "git")
+
+
+class _ServerOc:
+
+    def create(self, env, boot, title=None, model=None):
+        return WORKER
+
+    def inject(self, sid, text, model=None):
+        return True
+
+    def inject_silent(self, sid, text):
+        return True
+
+    def inject_notify(self, sid, text):
+        return True
+
+    def session(self, sid):
+        return {"model": None}
+
+    def alive(self, sid):
+        return True
+
+    def probe(self):
+        return {}
+
+    def models(self):
+        return []
+
+
+class _HttpBase(unittest.TestCase):
+    """HTTP 级基座（test_v3_timers 同款装配，压缩版）。"""
+
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.clock = FakeClock()
+        self.oc = _ServerOc()
+        self.runner = RunnerStub()
+        self.gitx = GitxStub()
+        self.anchors = AnchorStub()
+        self.stack = compose.V3Stack(
+            self.home.path, oc=self.oc, gitx=self.gitx, runner=self.runner,
+            anchor_reader=self.anchors, clock=self.clock)
+        self.runner.storage = self.stack.storage
+        self.stack.start()
+        self.addCleanup(self.stack.close)
+        self.server = serverv3.make_server_v3(self.stack)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self._shutdown)
+        self.root = self.stack.root_token
+
+    def _shutdown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def call(self, path, body=None, token=None, method="POST"):
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["X-Agora-Token"] = token
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/{path}",
+            data=json.dumps(body or {}).encode() if method == "POST" else None,
+            headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def mk(self, goal="g"):
+        s, b = self.call("task_create", {"goal": goal,
+                                         "project_dir": "/repo",
+                                         "verify_cmd": "true"}, self.root)
+        self.assertEqual(s, 200, b)
+        return b["task"]
+
+    def dispatch(self, tid):
+        s, b = self.call("task_dispatch", {"task": tid}, self.root)
+        self.assertEqual(s, 200, b)
+        row = self.stack.storage.get_task(tid)
+        s, b = self.call("cred_for_sid", {"sid": row.worker_sid})
+        self.assertEqual(s, 200, b)
+        return row.worker_sid, b["token"]
+
+
+class TestHttpEndpoints(_HttpBase):  # 断言7
+
+    def test_approval_request_reply_wired_full_chain(self):
+        tid = self.mk()
+        wsid, wtok = self.dispatch(tid)
+        s, b = self.call("v3/approval_request",
+                         {"task": tid, "business_action": "deploy",
+                          "reason": "上生产", "timeout_seconds": 1800},
+                         wtok)
+        self.assertEqual(s, 200, b)
+        self.assertEqual(b["status"], "pending")
+        aid = b["approval"]
+        self.assertIn(aid, self.stack.repo.approvals_all()[0].id)
+        [ask] = [m for m in self.stack.storage.messages_all()
+                 if m.kind == "approval" and m.to_sid != wsid]
+        self.assertIn(f"[agora] approval {aid}".encode(),
+                      ask.body)  # WAKE 通知 dispatcher（root）
+        s, b = self.call("v3/approval_reply",
+                         {"approval_id": aid, "decision": "approve"},
+                         self.root)
+        self.assertEqual((s, b["approval"], b["status"]),
+                         (200, aid, "approved"))
+        s, b = self.call("check_mail", {}, wtok)
+        self.assertEqual(s, 200, b)
+        joined = json.dumps(b, ensure_ascii=False)
+        self.assertIn(f"approval {aid} approve", joined)
+
+    def test_approval_endpoints_not_501(self):
+        tid = self.mk()
+        s, b = self.call("v3/approval_request",
+                         {"task": tid, "business_action": "x"}, self.root)
+        self.assertNotEqual(s, 501)
+        s, b = self.call("v3/approval_reply",
+                         {"approval_id": "ap-nope", "decision": "approve"},
+                         self.root)
+        self.assertEqual((s, b["error"]["code"]), (404, "not_found"))
+
+    def test_approval_bad_payload_400(self):
+        s, b = self.call("v3/approval_request", {"reason": "x"}, self.root)
+        self.assertEqual((s, b["error"]["code"]),
+                         (400, "invalid_argument"))
+
+    def test_catalog_description_synced(self):
+        s, b = self.call("v3/tools", method="GET")
+        tools = {t["name"]: t for t in b["tools"]}
+        for name in ("approval_request", "approval_reply"):
+            self.assertIn(name, tools)
+            self.assertIn("审批", tools[name]["description"])
+        self.assertEqual(
+            len([n for n in tools if n in contracts.CATALOG]),
+            len(contracts.CATALOG))  # 目录零占位
+
+
+if __name__ == "__main__":
+    unittest.main()

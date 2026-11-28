@@ -640,6 +640,34 @@ class Storage:
             self._read_done(read)
         return self._approval(row) if row is not None else None
 
+    def approvals_by_status(self, status):
+        """Req: F210 只读投影（表结构不动）：状态面（ApprovalService 扫描
+        消费；与 GitStore.approvals_by_status 同形——id 升序）。"""
+        read = self._read_conn()
+        try:
+            rows = read.execute(
+                "SELECT id,task_id,session_id,backend,status,question,metadata_json,"
+                "native_request_id,attempted_decision,deadline_ms,orphan_reason,"
+                "created_ms,resolved_ms FROM approvals WHERE status=? "
+                "ORDER BY id", (status,)).fetchall()
+        finally:
+            self._read_done(read)
+        return [self._approval(r) for r in rows]
+
+    def approvals_pending_for_session(self, sid):
+        """Req: F210 只读投影：requester 会话 pending 面（孤儿/连带扫描；
+        idx_approvals_session_status 同查询面）。"""
+        read = self._read_conn()
+        try:
+            rows = read.execute(
+                "SELECT id,task_id,session_id,backend,status,question,metadata_json,"
+                "native_request_id,attempted_decision,deadline_ms,orphan_reason,"
+                "created_ms,resolved_ms FROM approvals WHERE session_id=? "
+                "AND status='pending' ORDER BY id", (sid,)).fetchall()
+        finally:
+            self._read_done(read)
+        return [self._approval(r) for r in rows]
+
     # ---- messages / receipts / cursors（断言2/5/6/10；outbox 服务归 T7）----
 
     _MSG_COLS = ("id,ts_ms,task_id,kind,from_sid,to_sid,body,dedup_key,"

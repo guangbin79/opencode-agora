@@ -15,6 +15,10 @@ artifacts_for_task（newest-first）/events_for_task（SQLite _null("")→NULL
 Req: F157 — Phase 3 cutover 面（spec gitstore-phase3-cutover）：bundle
 谓词＋bundle 打包/校验方法（refs/agora/journal 可达对象自包含包）＋
 receipts/cursors 全量投影（Storage 同形——git 导出面）。
+Req: F210 — Phase 2 approvals 仓库面：objects/approvals/<bucket>/<id>/
+<v>.json 版本族（同 timers 款）＋五仓库方法（upsert/get/all/by_status/
+pending_for_session），ApprovalService 零改动跑 Git 后端；重放族闭合
+（对象头/版本折叠/错型 fail-closed）同 F147 口径。
 
 裸仓 state/journal.git（HEAD 符号指向 refs/agora/journal）作不可变文本账本：
 canonical 对象（tasks/messages/receipts/mail-cursors＋credentials/events/
@@ -45,9 +49,10 @@ import subprocess
 import threading
 import time
 
-from agorad.domain import (Artifact, BaseProbe, Credential, DeliveryReceipt,
-                           DeliveryState, Event, GateState, MailCursor,
-                           Message, Task, Timer, TimerState, VerifySpec,
+from agorad.domain import (Approval, ApprovalState, Artifact, BaseProbe,
+                           Credential, DeliveryReceipt, DeliveryState,
+                           Event, GateState, MailCursor, Message, Task,
+                           Timer, TimerState, VerifySpec,
                            dispatch_secret_key, epoch_ms)
 from agorad.storage import NoActiveUnitOfWork, StorageError, UnitOfWorkViolation
 
@@ -200,6 +205,53 @@ def _timer_from_data(tid: str, d: dict) -> Timer:
     return tm
 
 
+def _approval_data(ap: Approval) -> dict:
+    return {"task_id": ap.task_id, "requester_sid": ap.requester_sid,
+            "backend": ap.backend, "state": ap.state.value,
+            "question": ap.question, "metadata": ap.metadata,
+            "native_request_id": ap.native_request_id,
+            "attempted_decision": ap.attempted_decision,
+            "deadline_ms": ap.deadline_ms, "orphan_reason":
+            ap.orphan_reason, "created_ms": ap.created_ms,
+            "resolved_ms": ap.resolved_ms}
+
+
+def _approval_from_data(aid: str, d: dict) -> Approval:
+    """canonical approval data → domain Approval（Req: F210）；错型
+    fail-closed（重放面，SQLite 列约束同语义：枚举值合法、毫秒/时点精确
+    int——bool 不冒充、str 列不可 null 形）。"""
+    if not isinstance(d, dict):
+        raise TypeError("data 非对象")
+    try:
+        ap = Approval(id=aid, task_id=d["task_id"],
+                      requester_sid=d["requester_sid"], backend=d["backend"],
+                      state=ApprovalState(d["state"]), question=d["question"],
+                      metadata=d["metadata"],
+                      native_request_id=d["native_request_id"],
+                      attempted_decision=d["attempted_decision"],
+                      deadline_ms=d["deadline_ms"],
+                      orphan_reason=d["orphan_reason"],
+                      created_ms=d["created_ms"], resolved_ms=d["resolved_ms"])
+    except (TypeError, KeyError, ValueError) as exc:
+        raise TypeError(f"approval 字段不符: {exc}")
+    if (not isinstance(ap.task_id, str) or not isinstance(ap.backend, str)
+            or not isinstance(ap.question, str)
+            or not (ap.requester_sid is None
+                    or isinstance(ap.requester_sid, str))
+            or not (ap.metadata is None or isinstance(ap.metadata, dict))
+            or not (ap.native_request_id is None
+                    or isinstance(ap.native_request_id, str))
+            or not (ap.attempted_decision is None
+                    or isinstance(ap.attempted_decision, str))
+            or not (ap.deadline_ms is None or type(ap.deadline_ms) is int)
+            or not (ap.orphan_reason is None
+                    or isinstance(ap.orphan_reason, str))
+            or not (ap.created_ms is None or type(ap.created_ms) is int)
+            or not (ap.resolved_ms is None or type(ap.resolved_ms) is int)):
+        raise ValueError("approval 标量字段类型不符")
+    return ap
+
+
 def _artifact_from_data(d) -> Artifact:
     """canonical artifact data → domain Artifact（Req: F153）；错型
     fail-closed（重放面，SQLite 列约束同语义：bytes/rc/started/ended
@@ -280,6 +332,8 @@ _RE_RECEIPT = re.compile(rf"^objects/receipts/{_H}/(?P<id>[0-9]{{20}})/(?P<v>[0-
 _RE_CURSOR = re.compile(rf"^objects/mail-cursors/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_CRED = re.compile(rf"^objects/credentials/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_TIMER = re.compile(rf"^objects/timers/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
+_RE_APPROVAL = re.compile(
+    rf"^objects/approvals/{_H}/(?P<id>.+)/(?P<v>[0-9]{{20}})\.json$")
 _RE_ARTIFACT = re.compile(rf"^objects/artifacts/{_H}/(?P<id>[0-9]{{20}})\.json$")
 _RE_EVENT = re.compile(rf"^objects/events/{_H}/(?P<seq>[0-9]{{20}})\.json$")
 _RE_TX = re.compile(rf"^tx/{_H}/(?P<seq>[0-9]{{20}})\.json$")
@@ -308,7 +362,7 @@ def _empty_state():
     return {"head": None, "tasks": {}, "messages": {}, "receipts": {},
             "cursors": {}, "credentials": {}, "events": {}, "txs": {},
             "dedup": {}, "timers": {}, "timer_ents": {}, "cred_reg": {},
-            "artifacts": {}}
+            "artifacts": {}, "approvals": {}}
 
 
 class GitStore:
@@ -443,8 +497,8 @@ class GitStore:
                 bad(path, "对象头/路径不一致")
             return obj
 
-        tasks, receipts, cursors, creds, timer_ents, artifacts = (
-            {}, {}, {}, {}, {}, {})
+        tasks, receipts, cursors, creds, timer_ents, artifacts, approvals = (
+            {}, {}, {}, {}, {}, {}, {})
         metas, bodies, events, txs = {}, {}, {}, {}
         obj_seqs = []
         for path, sha in entries.items():
@@ -527,6 +581,19 @@ class GitStore:
                 cur = timer_ents.get(m["id"])
                 if cur is None or int(m["v"]) > cur[0]:
                     timer_ents[m["id"]] = (int(m["v"]), ent)
+                continue
+            m = _RE_APPROVAL.match(path)
+            if m:  # Req: F210 approvals 版本族（同 timers 款折叠）
+                obj = checked(obj_of(sha, path), path, "approval", m["id"],
+                              int(m["v"]), m.group(1))
+                obj_seqs.append(obj["seq"])
+                try:
+                    ent = _approval_from_data(m["id"], obj["data"])
+                except (TypeError, KeyError, ValueError) as exc:
+                    bad(path, f"approval 实体还原失败: {exc}")
+                cur = approvals.get(m["id"])
+                if cur is None or int(m["v"]) > cur[0]:
+                    approvals[m["id"]] = (int(m["v"]), ent)
                 continue
             m = _RE_ARTIFACT.match(path)
             if m:  # artifact 不可变追加族：路径唯一即 id 唯一——冒位重号由
@@ -621,7 +688,7 @@ class GitStore:
                       "credentials": creds, "events": events, "txs": txs,
                       "dedup": dedup, "timers": timers,
                       "timer_ents": timer_ents, "cred_reg": cred_reg,
-                      "artifacts": artifacts}
+                      "artifacts": artifacts, "approvals": approvals}
         for key, top in (("message", max(messages, default=0)),
                          ("event", max(events, default=0)),
                          ("artifact", max(artifacts, default=0)),
@@ -629,7 +696,7 @@ class GitStore:
             self._hwm[key] = max(self._hwm.get(key, 0), top)
         for table, kind in ((tasks, "task"), (receipts, "receipt"),
                             (cursors, "cursor"), (creds, "credential"),
-                            (timer_ents, "timer")):
+                            (timer_ents, "timer"), (approvals, "approval")):
             for ident, (v, _e) in table.items():
                 k = (kind, str(ident))
                 self._vhwm[k] = max(self._vhwm.get(k, 0), v)
@@ -647,7 +714,8 @@ class GitStore:
             self._ov = {"writes": [], "tasks": {}, "messages": {},
                         "receipts": {}, "cursors": {}, "credentials": {},
                         "events": {}, "dedup": {}, "timers": {},
-                        "timer_ents": {}, "cred_reg": {}, "artifacts": {}}
+                        "timer_ents": {}, "cred_reg": {}, "artifacts": {},
+                        "approvals": {}}
             self._owner = threading.get_ident()
             try:
                 self._install_guard()
@@ -719,6 +787,9 @@ class GitStore:
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "timer":
             return (f"objects/timers/{_bucket(_safe(ident))}/"
+                    f"{_safe(ident)}/{_v(version)}.json")
+        if kind == "approval":
+            return (f"objects/approvals/{_bucket(_safe(ident))}/"
                     f"{_safe(ident)}/{_v(version)}.json")
         if kind == "artifact":
             return f"objects/artifacts/{_bucket(ident)}/{_v(ident)}.json"
@@ -799,7 +870,7 @@ class GitStore:
         ns = {"head": new, "txs": {**s["txs"], tx_seq: tx}}
         for key in ("tasks", "messages", "receipts", "cursors",
                     "credentials", "events", "dedup", "timers",
-                    "timer_ents", "cred_reg", "artifacts"):
+                    "timer_ents", "cred_reg", "artifacts", "approvals"):
             ns[key] = {**s[key], **ov[key]} if ov[key] else s[key]
         self._snap = ns
 
@@ -1196,6 +1267,54 @@ class GitStore:
             return None
         rec = self._message_view(mid)
         return rec["msg"] if rec is not None else None
+
+    # ---- approvals（Req: F210——同 timers 语义面）----
+
+    def upsert_approval(self, ap: Approval) -> Approval:
+        """UPSERT＝下一版本写（迁移合法性归服务层 approval_transition，
+        storage 同口径不复查）。"""
+        self._require_uow()
+        aid = _safe(ap.id)
+        cur = self._approval_view(aid)
+        fv = cur[0] if cur is not None else 0
+        v = self._alloc_version("approval", aid, fv)
+        self._ov["approvals"][aid] = (v, ap)
+        self._ov["writes"].append(_Write(
+            "upsert_approval", "approval", aid, v, _approval_data(ap),
+            from_version=fv))
+        return ap
+
+    def _approval_view(self, aid):
+        if self._in_uow() and aid in self._ov["approvals"]:
+            return self._ov["approvals"][aid]
+        return self._snap["approvals"].get(aid)
+
+    def get_approval(self, aid):
+        cur = self._approval_view(aid)
+        return cur[1] if cur is not None else None
+
+    def _approvals_view(self):
+        merged = dict(self._snap["approvals"])
+        if self._in_uow():
+            merged.update(self._ov["approvals"])
+        return merged
+
+    def approvals_all(self):
+        merged = self._approvals_view()
+        return [merged[k][1] for k in sorted(merged)]
+
+    def approvals_by_status(self, status):
+        merged = self._approvals_view()
+        return [merged[k][1] for k in sorted(merged)
+                if merged[k][1].state == status]  # str 枚举＝值等价
+
+    def approvals_pending_for_session(self, sid):
+        """requester_sid 会话 pending 面（孤儿/连带扫描；同 SQLite
+        (session_id,status) 索引语义——id 升序）。"""
+        merged = self._approvals_view()
+        return [merged[k][1] for k in sorted(merged)
+                if merged[k][1].requester_sid == sid
+                and merged[k][1].state == ApprovalState.PENDING]
 
     # ---- events（seq 全局单流派号）----
 

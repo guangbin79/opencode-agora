@@ -4,8 +4,8 @@
 旧名 reverify/post/check_mail 亦收——壳路由零翻译；Req: F190 marks）；鉴权两段＝
 X-Agora-Token→authsvc.identify→may 矩阵（归属细判在服务层）；结构化
 错误 error{code,message,details,retryable}＋HTTP 码一处映射（contracts.
-ERROR_TABLE）；timer 两端点真接线（Req: F145）；approval 两端点 501
-not_implemented 占位（服务本体归 T16 接线——文档注明，非语义缺失）。
+ERROR_TABLE）；timer 两端点真接线（Req: F145）；approval 两端点真接线
+（Req: F210——501 占位清零）。
 
 legacy 根路由（v2 兼容面，经 F141 适配层→v3 服务）：16 旧工具（含 marks，Req: F190）＋
 cred_for_sid/gate_deny/task_nudge/task_alarm＋GET /view、/health；响应形状对
@@ -49,8 +49,6 @@ from agorad.messaging import parse_noop  # Req: F174 前缀判定
 
 _VERSION = "0.1.0"
 _SERVICE_JSON = ".agora/service.json"
-_NOT_IMPLEMENTED = frozenset({"approval_request", "approval_reply"})
-_PLACEHOLDER_BY = {"approval_request": "T16", "approval_reply": "T16"}
 _PULL_STATES = frozenset({"dispatched", "running", "done", "verify_failed",
                           "reopened", "blocked"})  # v2 cred 拉取面在飞口径
 _ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
@@ -81,6 +79,12 @@ _TOOL_DESC = {
     "timer_create": "建定时器（after_seconds/due_at 恰传其一、30 天上限；"
                     "worker 限本任务、dispatcher 归属终审、root 放行）",
     "timer_cancel": "取消定时器（仅 pending 可取消；firing/fired 拒）",
+    "approval_request": "请审批（business_action 必填、timeout 缺省 30min"
+                        " 上限 24h；worker 限本任务请、dispatcher 归属、"
+                        "root 放行——审批消息 WAKE 唤醒派发方）",
+    "approval_reply": "审批裁决（approve/reject；任务归属 dispatcher 或 "
+                      "root——worker 永拒；reject 连带同 session 其余 "
+                      "pending 显式记 rejected_sibling）",
     "message_post": "链边发消息（v2 旧名 post；kind=done 完成回填）",
     "message_pull": "拉取本会话收件（v2 旧名 check_mail）",
     "board": "看板快照（默认三键/full 五键/单任务明细）",
@@ -215,12 +219,6 @@ class _V3Handler(BaseHTTPRequestHandler):
                 raise ContractError(
                     "invalid_argument",
                     f"{name!r} 非 /v3 服务端工具（sleep 为壳层本地工具）")
-            if name in _NOT_IMPLEMENTED:
-                return self._json(501, {"error": {
-                    "code": "not_implemented",
-                    "message": f"{name} 服务本体归 {_PLACEHOLDER_BY[name]}"
-                               " 接线——T13a 传输占位",
-                    "details": {"tool": name}, "retryable": False}})
             params = (validate_task_create(body) if name == "task_create"
                       else validate_params(name, body))
             result = self._dispatch(name, sid, role, params)
@@ -359,6 +357,12 @@ class _V3Handler(BaseHTTPRequestHandler):
             return stack.timers.create(sid, role, params)
         if name == "timer_cancel":
             return stack.timers.cancel(sid, role, params["timer_id"])
+        if name == "approval_request":  # Req: F210 真接线（替换占位）
+            return stack.approvals.request(sid, role, params)
+        if name == "approval_reply":
+            return stack.approvals.reply(
+                sid, role, params["approval_id"], params["decision"],
+                params.get("reason"))
         if name == "message_post":
             return self._message_post(sid, role, params, row)
         if name == "message_pull":

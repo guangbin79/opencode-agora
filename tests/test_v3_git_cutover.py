@@ -25,7 +25,8 @@ import unittest
 from pathlib import Path
 
 from agorad.cutover import CutoverError, LEDGER_PATH
-from agorad.domain import Credential, DeliveryReceipt, Event, Task, Timer
+from agorad.domain import (Approval, ApprovalState, Credential,
+                           DeliveryReceipt, Event, Task, Timer)
 from agorad.gitcutover import (SWITCH_MANIFEST, backup_home, export_home,
                                migrate_cmd, rollback, switch)
 from agorad.gitstore import GitStore
@@ -72,6 +73,13 @@ def git_seed(parent, name="v3git", *, with_credential=True):
                                   event="merged", task="gt-b",
                                   detail={"k": [1, 2], "rc": 0}))
             st.upsert_timer(Timer(id="tm-1", task_id="gt-a", due_ms=9))
+            st.upsert_approval(Approval(  # Req: F210 ledger 投影语料
+                id="ap-1", task_id="gt-a", requester_sid="w",
+                state=ApprovalState.PENDING, question="deploy",
+                metadata={"task": "gt-a", "business_action": "deploy",
+                          "reason": None, "timeout_seconds": None,
+                          "approval_key": None},
+                deadline_ms=1_800_000, created_ms=1_000))
             st.upsert_cursor("d", m1.id)
             st.upsert_receipt(DeliveryReceipt(message_id=m1.id,
                                               status="delivered"))
@@ -234,7 +242,8 @@ class TestGitCutoverExport(_Scratch):
         self.assertEqual(ledger["timers"][0]["state"], "pending")  # 枚举落值
         self.assertEqual(ledger["cursors"], {"d": 1})
         self.assertEqual(ledger["receipts"][0]["status"], "delivered")
-        self.assertNotIn("approvals", ledger)  # GitStore 无该投影面
+        self.assertIn("approvals", ledger)  # Req: F210 投影补齐（翻转旧缺席锚）
+        self.assertEqual(ledger["approvals"][0]["state"], "pending")
         self.assertEqual(ledger["credentials"], "excluded (Req: F140 断言8)")
         text = (self.home / LEDGER_PATH).read_text("utf-8")
         self.assertEqual(json.dumps(ledger, ensure_ascii=False,

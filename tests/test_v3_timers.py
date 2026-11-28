@@ -735,11 +735,16 @@ class TestV3Endpoints(_HttpBase):  # 断言7
                           self.root)
         self.assertEqual((s, b2["status"]), (200, "cancelled"))
 
-    def test_approval_placeholder_still_501(self):
+    def test_approval_endpoints_wired_not_501(self):
+        # Req: F210 flipped with the wiring: the 501 placeholder assertion is voided, replaced with real contract errors (404/4xx)
+        tid = self.mk()
         s, b = self.call("v3/approval_request",
-                         {"business_action": "x"}, self.root)
-        self.assertEqual((s, b["error"]["code"]),
-                         (501, "not_implemented"))
+                         {"task": tid, "business_action": "x"}, self.root)
+        self.assertNotEqual(s, 501)
+        s, b = self.call("v3/approval_reply",
+                         {"approval_id": "ap-nope", "decision": "approve"},
+                         self.root)
+        self.assertEqual((s, b["error"]["code"]), (404, "not_found"))
 
     def test_catalog_description_synced(self):
         s, b = self.call("v3/tools", method="GET")

@@ -241,6 +241,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F193 docs/reqs 合并友好形态——每条目一文件＋机器生成索引（2026-11-29，ag-63b019） → entries/F193.md
 - F194 core 跨运行时净化＋dsh/pi 双装载桥退役（2026-11-29，ag-9df316） → entries/F194.md
 - F204 v3 切换测试覆盖矩阵与 v2 行为锚分类（2026-11-29，ag-8c6aa9） → entries/F204.md
+- F210 v3 T16 approvals 服务本体＋git 对象族＋端点接线（2026-11-29，ag-724763） → entries/F210.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
 - ag-6099ba 并发附牌单飞——cred 拉取在途共享，灭空窗无牌拒（2026-11-05，ag-fc5db0 丢投实证根修） → entries/ag-6099ba.md
 - ag-830b1b gate verify 输出管道解码加固——errors=replace（2026-11-02，ag-fa17e4 三轮门崩根因收编） → entries/ag-830b1b.md

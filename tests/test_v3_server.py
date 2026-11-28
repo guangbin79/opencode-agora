@@ -2,7 +2,8 @@
 
 断言清单（任务页 ag-1ff31c，逐条机械判定）：1 装配（compose 全栈接线/
 启动幂等/关闭收敛＋checkpoint）；2 /v3 路由（20 工具暴露/鉴权/角色终审/
-结构化错误与 ERROR_TABLE 一致/timer·approval 四端点占位）；3 legacy 根
+结构化错误与 ERROR_TABLE 一致；timer/approval 四端点真接线
+（Req: F145/F210——501 占位清零））；3 legacy 根
 路由（16 旧工具（含 marks，Req: F190）＋cred_for_sid/task_nudge/task_alarm
 ＋GET /view、/health
 经 adapter→v3；golden 抽样锚 board 键集/doctor 键/messages dict 形状）；
@@ -448,10 +449,7 @@ class TestV3Routes(_Base):  # 断言2
             s, b = self.call(f"v3/{name}", body, self.root)
             self.assertFalse(s == 404 and b == {"error": "not found"},
                              (name, b))  # 路由可达（404 仅契约 not_found）
-            if name in serverv3._NOT_IMPLEMENTED:
-                self.assertEqual((s, b["error"]["code"]), (501,
-                                                           "not_implemented"))
-            elif s != 200:
+            if s != 200:
                 self.assertEqual(s, contracts.http_status(b["error"]["code"]),
                                  (name, b))
             else:

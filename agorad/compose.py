@@ -42,6 +42,7 @@ import time
 from agorad.access import anchors
 from agorad.access.dsh import Dsh, HarnessRouter  # Req: F184
 from agorad.access.pi import Pi  # Req: F191
+from agorad.approvalsvc import ApprovalService  # Req: F210
 from agorad.authsvc import ROOT_SID, AuthService
 from agorad.contracts import ContractError
 from agorad.core.peer import TAGS as _PEER_TAGS, claim_path, parse_tag  # Req: F173
@@ -550,6 +551,9 @@ class V3Stack:
                                 oc=face)
         self.timers = TimerService(repo, self.messaging, clock=self.clock,
                                    injector=injector)
+        self.approvals = ApprovalService(repo, self.messaging,
+                                         clock=self.clock,
+                                         injector=injector)  # Req: F210
         self.tasks = TaskService(repo, gitx, face, messaging=self.messaging,
                                  home=self.home, clock=self.clock,
                                  timers=self.timers)
@@ -606,6 +610,11 @@ class V3Stack:
             self.timers.catch_up()
         except Exception as e:
             print(f"agorad-v3 timer catch-up failed: {e}", file=sys.stderr,
+                  flush=True)
+        try:  # Req: F210 approvals 启动对账（resolving 崩窗＋孤儿/过期）
+            self.approvals.sweep()
+        except Exception as e:
+            print(f"agorad-v3 approval sweep failed: {e}", file=sys.stderr,
                   flush=True)
         for t in self.storage.tasks_all():
             if t.state == "done":
@@ -664,6 +673,7 @@ class V3Stack:
             while not self._stop.is_set():
                 try:  # 评审环 B3：醒点计算与扫描同护——一次读错不杀线程
                     self.timers.catch_up()
+                    self.approvals.sweep()  # Req: F210 过期/孤儿随 30s 节奏
                     wait = self.timers.next_wait_seconds(interval)
                 except Exception as e:
                     print(f"agorad-v3 timer tick failed: {e}",

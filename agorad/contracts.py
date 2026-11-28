@@ -7,6 +7,11 @@ T5 适配层，本模块零 import。task_create 双面：ToolSpec 扁平字段�
 API_VERSION = 3
 ROLES = ("root", "dispatcher", "worker")
 
+# Req: F210 approval deadline 缺省/上限（domain.Approval.deadline_ms 注释
+# 「缺省 30min 上限 24h 归 contracts」——单源在此，服务层消费）
+APPROVAL_TIMEOUT_DEFAULT_S = 1800
+APPROVAL_TIMEOUT_MAX_S = 86400
+
 
 # ---- 错误模型：业务 code ↔ HTTP 状态 ↔ MCP 负码 三向一处映射 ----
 # 表值＝(HTTP 状态, MCP 负码, retryable, 缺省 message)
