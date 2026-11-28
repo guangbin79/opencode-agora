@@ -46,7 +46,8 @@ class TestEntities(unittest.TestCase):
             "client_key", "last_seen_ms", "project_dir", "target_branch",
             "env_dir", "env_base", "commit", "rebased_from", "verify",
             "verify_pending", "verify_base_exempt", "review_cmd",
-            "delivery", "gate", "probe", "legacy_extra_json"})
+            "delivery", "gate", "probe", "blocked_reason",  # Req: F130
+            "legacy_extra_json"})
 
     def test_value_object_field_sets(self):
         expect = {
@@ -61,7 +62,9 @@ class TestEntities(unittest.TestCase):
             domain.GateState: {"in_gate", "gate_env", "pending_cancel",
                                "pending_cancel_reason", "gate_artifact",
                                "review_cache", "review_fail_streak",
-                               "gate_resource"},
+                               "gate_resource",
+                               "verify_infra_grace",  # Req: F130
+                               "verify_infra_backstop"},
             domain.Timer: {"id", "task_id", "target_role", "due_ms",
                            "state", "created_ms", "fired_ms", "body",  # F145
                            "created_by", "client_key"},
@@ -176,7 +179,7 @@ class TestDeliveryPolicy(unittest.TestCase):
         self.assertFalse(d.email)
 
     def test_quiet_escalates_notify_and_email(self):
-        self.assertEqual(len(POLICY.QUIET_ESCALATES), 6)  # 六类封闭集合
+        self.assertEqual(len(POLICY.QUIET_ESCALATES), 7)  # 七类封闭集合（F160 zombie）
         for kind in POLICY.QUIET_ESCALATES:
             d = POLICY.decision("escalate", escalate_kind=kind)
             self.assertEqual(

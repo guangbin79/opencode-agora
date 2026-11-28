@@ -1,7 +1,9 @@
 """Req: F138 — v3 health 应用服务（opencode-agora v3 P3-T10，设计 §4/§5）。
 
 健康探活与升级拍人，语义自 v2 core/health.py 平移（F5 边沿判僵/F70 自检
-提示/F72 env-gone/F110 交付终局观测/F124 受控等待解析/F25 推改拉）。
+提示/F72 env-gone/F110 交付终局观测/F124 受控等待解析/F25 推改拉；Req:
+F160 僵死梯子后半段——nudge 后退避窗零产出→自动重派/zombie 升级；Req:
+F130 verify_infra 驻留宽限兜底——dispatcher 失效到点自动重排恰一次）。
 分层（§1）：仓库/oc/gitx/Notifier/recover 钩全 Protocol 构造注入——不
 import access/storage，零 SQL（架构守卫在 test_architecture.py）；oc 探测
 与 gitx 出版对账（网络/子进程面）恒在 UoW 外（§4）。
@@ -11,27 +13,30 @@ tick 顺序：wait_scan（F124 解析先行）→ 快照 → 逐活动任务探 
 reinject-fail/dispatcher-dead；oc 不可达≠死——该轮整体免判不误杀）→
 边沿判僵（20min 阈；busy 回合/waiting_on/in_gate/gate_resource.waiting
 免判；离开候选集复位、再僵再拍；重复升级 ×4 退避封顶 24h；env 在册不在
-盘改拍一次性 env-gone〔每丢失周期恰一次〕）→ delivery_watch（external
+盘改拍一次性 env-gone〔每丢失周期恰一次〕；nudge 成功即布防 F160 僵死
+梯子——退避窗内零产出→_zombie_scan 机械兜底）→ delivery_watch（external
 handoff 超龄 external-stale；managed delivered 未出版 unpublished——出版
-投影经 gitx Protocol，退避同口径）。
+投影经 gitx Protocol，退避同口径）→ _infra_backstop_scan（F130 宽限
+到点且派发方失效零动作→撤计时＋落标记＋投门队列恰一次）。
 
 escalate：正文服务权威合成；任务/worker 供给文本拍平进「不可信原文」段
 （≤500 字符，防伪造服务行）；沿 dispatcher_sid 上行至根任务，拍根任务
-派发方（主会话）；六类 quiet（stalled/env-gone/verify-dead/verify-infra/
-external-stale/unpublished）走 notify 通道（DeliveryPolicy NOTIFY_EMAIL）
-＋邮件缝（emailer 注入，缺省无）；事件审计行同 UoW 落账。nudge：僵态
-拍人后 worker 自检提示注入恰一次（F70），失败不重试不阻断拍人。
+派发方（主会话）；七类 quiet（stalled/env-gone/verify-dead/verify-infra/
+external-stale/unpublished/zombie）走 notify 通道（DeliveryPolicy
+NOTIFY_EMAIL）＋邮件缝（emailer 注入，缺省无）；事件审计行同 UoW 落账。
+nudge：僵态拍人后 worker 自检提示注入恰一次（F70），失败不重试不阻断拍人。
 
 驻留龄基线：v3 DeliveryState 无 v2 handoff_at/delivered_at 投影，以任务
 行 updated_ms（awaiting_external/delivered 落账时点）为龄——语义等价
 （v2 delivered_at 亦回退 t["updated"]）。
 """
 import dataclasses
+import math
 import pathlib
 import time
 import typing
 
-from agorad.domain import Event, Task, epoch_ms
+from agorad.domain import (FAIL_STREAK_BLOCK, Event, Task, epoch_ms)
 
 KIND_STALLED = "stalled"
 KIND_ENV_GONE = "env-gone"
@@ -41,10 +46,11 @@ KIND_EXT_STALE = "external-stale"
 KIND_UNPUBLISHED = "unpublished"
 KIND_REINJECT = "reinject-fail"
 KIND_DISPATCHER_DEAD = "dispatcher-dead"
+KIND_ZOMBIE = "zombie"  # Req: F160 僵死梯子到顶（nudge 后零产出且不可再自动重开）
 
 QUIET_ESCALATES = frozenset({KIND_STALLED, KIND_ENV_GONE, KIND_VERIFY_DEAD,
                              KIND_VERIFY_INFRA, KIND_EXT_STALE,
-                             KIND_UNPUBLISHED})
+                             KIND_UNPUBLISHED, KIND_ZOMBIE})
 
 KIND_NOTE = {
     KIND_STALLED: "在飞超 20min 无活动（僵态候选），请人工关注",
@@ -61,6 +67,9 @@ KIND_NOTE = {
                       "——请派发方尽快自推，防 origin 长期缺交付",
     KIND_REINJECT: "下级会话死亡且重注入失败",
     KIND_DISPATCHER_DEAD: "派发方会话死亡，其在飞子链失管",
+    KIND_ZOMBIE: "nudge 自检后一个退避窗零产出——僵死梯子已到顶（连败达限或"
+                 "该状态无自动重派边），不再自动重开；请人工处置（取消归档"
+                 "或修复后重派）",
 }
 
 SELF_CHECK_PROMPT = ("核对任务目标、当前动作与程序状态。若正常，简述当前进展后"
@@ -68,7 +77,7 @@ SELF_CHECK_PROMPT = ("核对任务目标、当前动作与程序状态。若正�
                      "再选择安全的恢复方式；不要机械重启。无论结论如何，必须先"
                      " post(kind=note) 回发一条自检结论（产出锚）——退避窗内"
                      "零产出将被自动重派接管。")  # Req: F160 产出锚（与 v2 同文；
-                     # ②③机械兜底/enforcement 仅 v2 core 落地，v3 切换任务移植）
+                     # ②③机械兜底已随 F205 平移 v3 healthsvc/_zombie_scan）
 
 _UNTRUSTED = "---- 不可信原文 ----"
 _RAW_MAX = 500
@@ -77,6 +86,10 @@ GAP0_MS = 1_200_000                  # 重复升级退避首档（4×tick 节奏
 CAP_MS = 86_400_000                  # 退避封顶 24h
 EXT_STALE_AFTER_MS = 30 * 60 * 1000  # awaiting_external 驻留超龄阈
 UNPUBLISHED_AFTER_MS = 60 * 60 * 1000  # managed 未出版超龄阈
+INFRA_GRACE_MS = 30 * 60 * 1000      # Req: F130 宽限窗缺省 1800s
+# Req: F160 连败达限口径（对齐 domain.fail_streak_bump 硬编码；v2 core
+# 禁兄弟 import 故本地字面量，v3 可直接引用域常量）
+_FAIL_STREAK_LIMIT = FAIL_STREAK_BLOCK
 
 _ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
                      "reopened", "blocked"})
@@ -95,6 +108,7 @@ class TaskRepo(typing.Protocol):
     def upsert_task(self, t: Task): ...
     def append_event(self, ev: Event): ...
     def events_for_task(self, tid) -> list[Event]: ...
+    def messages_all(self) -> list: ...
 
 
 class OcProbe(typing.Protocol):
@@ -134,9 +148,10 @@ class RecoverHook(typing.Protocol):
 
 
 class TaskFace(typing.Protocol):
-    """tasksvc.TaskService 结构化满足（last_seen 批量窗单源复用）。"""
+    """tasksvc.TaskService 结构化满足（last_seen 批量窗＋F160 重派面）。"""
 
     def touch_seen(self, tid, worker_sid=None, now_ms=None) -> bool: ...
+    def redispatch_stalled(self, tid): ...
 
 
 class HealthService:
@@ -148,7 +163,8 @@ class HealthService:
                  clock=None, recover=None, tasks: TaskFace | None = None,
                  emailer=None, gitx=None, stale_after_ms=STALE_AFTER_MS,
                  ext_stale_after_ms=EXT_STALE_AFTER_MS,
-                 unpublished_after_ms=UNPUBLISHED_AFTER_MS):
+                 unpublished_after_ms=UNPUBLISHED_AFTER_MS,
+                 infra_grace_ms=INFRA_GRACE_MS, requeue=None):
         self._store, self._oc, self._msg = store, oc, notifier
         self._clock = clock or (lambda: epoch_ms(time.time()))
         self._recover = recover
@@ -158,11 +174,22 @@ class HealthService:
         self._stale_after_ms = stale_after_ms
         self._ext_stale_after_ms = ext_stale_after_ms
         self._unpublished_after_ms = unpublished_after_ms
+        # Req: F130 宽限窗（ms）＋门队列投递缝（compose.enqueue 晚绑，
+        # 缺省无＝未装配门队列时到点只免动作下轮再判）
+        self._infra_grace_ms = infra_grace_ms
+        self._requeue = requeue
         self._stale_seen = set()  # 僵态候选边沿记忆（离开候选集即复位）
         self._stale_esc = {}      # tid -> (连拍次数, 末拍时刻)
         self._env_gone_seen = set()  # env 丢失周期边沿记忆（F72）
         self._ext_esc = {}        # external-stale 退避
         self._unpub_esc = {}      # unpublished 退避
+        # Req: F160 僵死梯子布防账（内存态，v2 同款）：tid -> (nudge 时刻,
+        # updated_ms 基线, 任务链末条消息 ts 基线, 退避窗 ms, nudge 时
+        # worker_sid, nudge 时 state)——nudge 成功才布防，窗尽零产出即
+        # 机械兜底；产出判据＝新消息或业务行更新（last_seen 前移不算，
+        # ag-d17587 修正）；状态迁移离集/产出/换 worker/动作即销账
+        # （仅 touch/busy 新鲜化离集不销——窗尽照判；崩溃回退＝梯子从头爬）
+        self._nudged = {}
         # tid->(layer, commit, branch)：content-settled 已审备忘（评审环册B——
         # 边沿触发审计，防 merged/closed 驻留任务每轮 tick 重落事件无界增长）
         self._settled_audit = {}
@@ -206,6 +233,7 @@ class HealthService:
         if not oc_down:
             self._stale_scan(tasks, busy)
         self._delivery_watch(tasks)  # 与 oc 活性无关
+        self._infra_backstop_scan(tasks)  # Req: F130 宽限兜底（同 v2 尾位）
 
     # ---- F124 受控等待解析 ----
 
@@ -263,7 +291,10 @@ class HealthService:
         （ag-b49329：他任务持门＝串行排队，20min 必假拍）。边沿＝在候选集
         而不在记忆集（拍到才记）；退避窗内不拍不记（下轮到期重试，不丢报）。
         env 在册不在盘改拍一次性 env-gone：持续丢失不拍 stalled 不注自检，
-        恢复在盘回常规 stalled 边沿。"""
+        恢复在盘回常规 stalled 边沿。nudge 成功即布防 F160 僵死梯子
+        （_zombie_scan：退避窗内零产出→自动重派/到顶升级；布防中再入僵
+        只补 nudge 不覆写布防——微光反复离集/入集若每次重开窗＝窗尽永不可达）。
+        """
         now = self._now()
         gate_busy = any(x.gate.in_gate
                         or (x.gate.gate_resource or {}).get("waiting")
@@ -281,6 +312,7 @@ class HealthService:
             base = t.last_seen_ms or t.created_ms or 0  # v2 口径：last_seen 缺席回退 created
             if now - base > self._stale_after_ms:
                 cand.add(tid)
+        renudged = set()  # 本轮补 nudge（布防中再入僵）：同 tick 免窗尽判定
         for tid in cand:
             t = tasks[tid]
             env = t.env_dir
@@ -297,7 +329,19 @@ class HealthService:
                 self._stale_esc[tid] = (n + 1, now)
                 self._stale_seen.add(tid)  # 拍到才记：失败下轮重试不丢报
                 if t.worker_sid:
-                    self.nudge_worker(tid)
+                    nudged_ok = self.nudge_worker(tid)
+                    if nudged_ok and tid not in self._nudged:
+                        # Req: F160 产出锚布防：nudge 已达 worker，退避窗内
+                        # 零产出（无该任务新消息且无业务行更新——last_seen
+                        # 前移不算，ag-d17587 修正）→机械兜底
+                        self._nudged[tid] = (
+                            now, t.updated_ms or 0,
+                            self._task_msg_ts(tid) or 0,  # 读故障基线 0＝宽松
+                            self._gap(self._stale_esc[tid][0]), t.worker_sid,
+                            t.state)
+                    elif nudged_ok and tid in self._nudged:
+                        renudged.add(tid)  # nudge 达布防中任务：给生效窗
+        self._zombie_scan(tasks, cand, busy, renudged)  # Req: F160 机械兜底
         self._stale_seen &= cand  # 离开候选集即移除（复位再拍）
         # 终态出账：防长驻无界增长（在飞退避记忆保留）
         self._stale_esc = {tid: v for tid, v in self._stale_esc.items()
@@ -308,6 +352,258 @@ class HealthService:
                                and tasks[tid].state in _ACTIVE
                                and tasks[tid].env_dir
                                and not pathlib.Path(tasks[tid].env_dir).is_dir()}
+
+    # ---- Req: F160 僵死梯子机械兜底（v2 core/health.py 语义平移） ----
+
+    def _zombie_scan(self, tasks, cand_ids, busy_ids=(), renudged=()):
+        """nudge 后一个退避窗内零产出（无该任务新消息且无业务行更新——
+        last_seen 前移不单独构成判据，ag-d17587 修正：插件后台轮询刷
+        touch 噪音实证）＝worker 对自检产出锚无响应：自动重派（running 走
+        ag-d1d8c1 stalled 重派边＝废旧牌＋新会话接管、env 不回收零数据损失；
+        fail_streak 记梯子爬升）；连败达限/无重派边/重派被拒只
+        escalate(kind=zombie) 不再自动重开。动作全程审计＋邮件告知；状态
+        迁移离集或已产出＝销账（仅 touch/busy 新鲜化离集不销——last_seen
+        非判据，窗尽照判，ag-d17587 修正；busy 回合进行中或同 tick 刚补
+        nudge 时窗尽顺延不销不拍，终闸 B 册），再僵从边沿重爬梯；动作面
+        半失败回填布防下轮重试（拍到才记口径，防候选期内永久静默）。"""
+        now = self._now()
+        for tid in list(self._nudged):
+            ts, upd_base, msg_base, gap, wsid_base, state_base = \
+                self._nudged[tid]
+            t = tasks.get(tid)
+            if tid not in cand_ids:
+                # 离集两形（ag-d17587 修正）：状态迁移离队（done/blocked 门侧
+                # 接管等）＝静默解除；仅新鲜化离队（touch 微光/busy）不销布防
+                # ——last_seen 前移非有效判据，窗尽照常零产出判定
+                if t is None or t.state != state_base:
+                    del self._nudged[tid]  # 状态离队＝解除布防（判定失效）
+                    continue
+            if now - ts < gap:
+                continue  # 退避窗内：等产出锚
+            if tid in busy_ids or tid in renudged:
+                # 窗尽顺延（终闸 B 册）：回合进行中（busy）硬判会撞
+                # redispatch_stalled 的 busy fail-closed→zombie 误报＋梯级
+                # 误消费；本轮刚补 nudge（布防中再入僵）同理给生效窗——
+                # 均不销不拍，下轮再判
+                continue
+            entry = self._nudged.pop(tid)  # 本梯级消费：动作与否都销账（防逐 tick 重拍）
+            if t is None or t.state not in _ACTIVE:
+                continue  # 窗内已终态/除籍（人工 cancel 等）：免动作
+            if t.worker_sid != wsid_base:
+                continue  # worker 已易主（reinject 重建/改绑/人工重派）：他车道接管
+            msg_ts = self._task_msg_ts(tid)
+            if msg_ts is None:
+                # 读故障回填（评审环 R3）：持续候选任务边沿不再触发，纯销账
+                # ＝进程生命周期内梯子闩死——回填下轮重读；None 期零动作，
+                # 宁漏杀不误杀方向不变
+                self._nudged[tid] = entry
+                continue
+            # 产出判据（ag-d17587 修正）：新消息（任意 from，含 note；escalate
+            # 行＝服务合成非产出）或同态业务行更新（updated 前移且状态未迁移
+            # ——迁移走离集/易主/新鲜行预检各自收口，不在此静默销账）；
+            # last_seen 不参与（仅 stalled 入口）
+            if (msg_ts > msg_base
+                    or ((t.updated_ms or 0) > upd_base
+                        and t.state == state_base)):
+                continue  # 已产出（① 的 note 锚或业务事件）：梯子收起
+            age_s = max(0, int((now - (t.last_seen_ms or t.created_ms or 0))
+                               / 1000))
+            try:
+                why = self._auto_redispatch(tid, t, window_ms=gap, age_s=age_s)
+                if why is not None:
+                    self.escalate(KIND_ZOMBIE, tid, raw=why)
+            except Exception as e:
+                self._nudged[tid] = entry  # 半失败回填：动作下轮重试不丢报
+                try:  # 失败留痕（评审环 R3）：静默重试环不可观测，同 rejected 口径
+                    with self._store.uow():
+                        self._store.append_event(self._ev(
+                            now, "health", "auto_redispatch_error", tid,
+                            {"note": f"zero_output retry: {e}"[:200]}))
+                except Exception:
+                    pass
+                continue
+
+    def _auto_redispatch(self, tid, t, window_ms, age_s):
+        """机械重派单点：连败达限/状态无重派边先判（只升级），重派经
+        tasksvc.redispatch_stalled daemon 权威面（角色闸旁路同 v2
+        recover.reinject 口径）。成功即 fail_streak＋1（梯子爬升记账）＋
+        auto_redispatch 审计＋dispatcher 通知＋邮件；失败拒因随 zombie
+        升级 raw 上行（auto_redispatch_rejected 审计留痕）。返回 None＝
+        已重派/无需升级，否则＝升级 raw。"""
+        window_s = int(window_ms // 1000)
+        note = f"zero_output window_s={window_s} last_seen_age_s={age_s}"
+        # 预检用新鲜行（评审环 R2 B 册）：布防窗可达数小时，快照行可被门侧
+        # 走完 running→done→verify×3→blocked——机械重开质量封锁任务＝击穿
+        # 「达限只 escalate」语义；行读失败回落快照行（报因上行，不空转）
+        try:
+            t = self._store.get_task(tid) or t
+        except Exception:
+            pass
+        n = t.fail_streak
+        if n >= _FAIL_STREAK_LIMIT:
+            return f"{note} fail_streak={n} 达限——停止自动重开"
+        if t.state != "running":
+            return f"{note} state={t.state} 无自动重派边（仅 running stalled）"
+        ts = self._tasks
+        if ts is None or not hasattr(ts, "redispatch_stalled"):
+            return f"{note} no redispatch face wired"
+        try:
+            ts.redispatch_stalled(tid)
+        except Exception as e:
+            try:
+                with self._store.uow():
+                    self._store.append_event(self._ev(
+                        self._now(), "health", "auto_redispatch_rejected", tid,
+                        {"note": f"{note} {e}"[:200]}))
+            except Exception:
+                pass
+            return f"{note} redispatch rejected: {e}"
+        try:
+            # transition(dispatched) 清零后回填：梯子爬升与质量连败共用计数
+            # （达限即停自动重开；replace 直写不触发 bump 的自动 blocked——
+            # 重派后立即 blocked 会废掉整条自愈车道）。写前重读新鲜行值
+            # （C 册：快照 n 到写点隔整轮 tick，门侧并发 bump 可被旧值覆盖）
+            with self._store.uow():
+                fresh = self._store.get_task(tid) or t  # 行缺席回落预检行
+                # transition(dispatched) 已把 fresh 清零（再 dispatch 清连败）：
+                # 保留预检累计值爬梯（R4：纯回读恒 0＝梯子恒 1 震荡，达限
+                # zombie 永不可达）；max 仅让位复位后到达的门侧并发 bump
+                n = max(n, fresh.fail_streak)
+                self._store.upsert_task(dataclasses.replace(
+                    fresh, fail_streak=n + 1, updated_ms=self._now()))
+        except Exception:
+            pass  # 记账败不回滚重派（下轮爬升重新计，崩溃回退口径同内存态）
+        # 重派不刷基线（F15）→任务留在候选集且 _stale_seen 未复位，边沿
+        # 永不再触发＝梯子爬不上去（评审环 R1）：丢弃边沿记忆——_stale_esc
+        # 退避在本梯级窗尽时恰好到期，下轮重新拍僵＋nudge 新 worker——梯子
+        # 才能逐级爬到 _FAIL_STREAK_LIMIT（替换 worker 持续零产出场景）。
+        self._stale_seen.discard(tid)
+        try:
+            with self._store.uow():
+                self._store.append_event(self._ev(
+                    self._now(), "health", "auto_redispatch", tid,
+                    {"note": f"{note} fail_streak={n}->{n + 1}"}))
+        except Exception:
+            pass
+        body = (f"僵死梯子（F160）：任务 {tid} nudge 后退避窗 {window_s}s 零产出，"
+                f"已自动重派新 worker 接管（连败 {n + 1}/{_FAIL_STREAK_LIMIT}，"
+                f"达限即停自动重开）")
+        try:  # 通知面尽力而为（F54 口径）：审计已落不回滚
+            if t.dispatcher_sid:
+                self._msg.post("health", t.dispatcher_sid, tid, "process", body)
+        except Exception:
+            pass
+        if self._emailer is not None:
+            try:
+                self._emailer(tid, body)
+            except Exception:
+                pass  # 邮件面尽力而为（R4）：失败不把已完成接管回填成半失败重试
+        return None
+
+    def _task_msg_ts(self, tid):
+        """该任务任务链末条消息 ts_ms（Req: F160 产出基线；ag-d17587 修正
+        放宽：任意 from——worker 上行 question/note/done/verify 与派发方
+        回发皆任务面产出；kind!=escalate 仍排除——escalate 行系服务合成
+        非产出）。坏 ts 行（非数值/异型/非有限值 nan·inf）沿缺 ts＝0 宽松
+        口径收敛（NaN 基线会令产出判据恒假＝误杀活 worker，inf 反向漏杀，
+        同归 0 两向都修）。返回 None＝消息面读故障（窗尽判定按已产出跳过
+        ——宁漏杀不误杀，评审环 R2 B 册）；无匹配消息＝0（布防侧作基线
+        ＝宽松正确）。"""
+        try:
+            rows = self._store.messages_all()
+        except Exception:
+            return None
+        m = next((m for m in reversed(rows)
+                  if m.task_id == tid and m.kind != "escalate"), None)
+        if m is None:
+            return 0
+        try:
+            v = float(m.ts_ms or 0)
+        except (TypeError, ValueError):  # 坏 ts＝缺 ts：0 收敛不炸 tick
+            return 0
+        return v if math.isfinite(v) else 0  # nan/inf 绕得过 float()——同归 0
+
+    # ---- Req: F130 verify_infra 驻留宽限兜底（v2 _infra_backstop_scan 平移） ----
+
+    def _infra_backstop_scan(self, tasks):
+        """verify_infra 驻留宽限兜底：到点仍 done∧非门内∧非 awaiting_external
+        ＝派发方失效零动作（ag-aa8798 判例 13h 死锁）——服务自动重排恰一次
+        （reverify 同款投门队列，审计 verify_infra_backstop/actor=health）；
+        重排后再败由门体转 blocked（exhausted）。owner 活着且动作即撤销计时
+        （用户裁定：服务端兜底仅在派发方失效时出手）五面：reverify（task
+        面）、任何状态迁移（task_transition 统一清两字段）、转 in_gate（门
+        入门清计时）、宽限窗内 worker 心跳（last_seen_ms>since 即清）。"""
+        now = self._now()
+        for tid, t in tasks.items():
+            g = t.gate.verify_infra_grace
+            if not g:
+                continue
+            if t.state != "done" or t.gate.in_gate:
+                continue  # 非驻留态：计时由迁移/入门面撤销，此为竞态兜底
+            d = t.delivery
+            if d is not None and d.status == "awaiting_external":
+                continue  # 外部交付驻留＝设计内稳态（F101），永不触发
+            if (t.last_seen_ms or 0) > (g.get("since_ms") or 0):
+                # 锁内复核再清（R3）：窗内可能已装新宽限/任务已除籍——陈旧
+                # 清除不得误伤新周期
+                self._clear_infra_grace_if(tid, g.get("since_ms"))
+                continue  # 宽限窗内 worker 动作：撤销计时
+            if now < (g.get("deadline_ms") or 0) or self._requeue is None:
+                continue  # 未到点／队列缺席（无装配）：下轮再判
+            # 落账走锁内复核（R2：陈旧快照 TOCTOU——窗内 reverify/入门/心跳
+            # 已动作即 False 免投队）；True 才审计＋投队＝恰一次且不抹 owner
+            # 动作。落账窗存储故障＝uow 原子回滚（计时仍在），下轮重试免双投
+            try:
+                if not self._mark_infra_backstop(tid, now, g.get("since_ms")):
+                    continue
+            except Exception:
+                continue
+            try:
+                with self._store.uow():
+                    self._store.append_event(self._ev(
+                        now, "health", "verify_infra_backstop", tid))
+            except Exception:  # R3 审计尽力而为（F54 口径）：败不吞唯一投队
+                pass
+            self._requeue(tid)
+
+    def _mark_infra_backstop(self, tid, now, since_ms):
+        """宽限兜底标记锁内复核落账（v2 State.mark_infra_backstop 同型
+        CAS＋grace 身份复核——B 册终闸 R1）：tick 按起点快照判定，落账窗内
+        reverify/dispatch/cancel/入门/worker 心跳/门体装新宽限可能已动作
+        ——仅 grace 仍是判定那份（since_ms 对得上）∧state==done∧非 in_gate
+        ∧窗内无新心跳才撤计时＋落标记并返回 True；否则 False＝判定窗已被
+        动作（含换新宽限周期），health 免审计免投队（owner 活着且动作时
+        服务不得干预；新周期由其自身到点再判）。"""
+        with self._store.uow():
+            fresh = self._store.get_task(tid)
+            g = (fresh.gate.verify_infra_grace if fresh is not None else None)
+            if (fresh is None or not g
+                or g.get("since_ms") != since_ms
+                or fresh.state != "done" or fresh.gate.in_gate
+                    or (fresh.last_seen_ms or 0) > (g.get("since_ms") or 0)):
+                return False  # 含心跳面（R3）：窗内 worker 已动作＝owner 活着
+            self._store.upsert_task(dataclasses.replace(
+                fresh,
+                gate=dataclasses.replace(
+                    fresh.gate, verify_infra_grace=None,
+                    verify_infra_backstop=now),
+                updated_ms=now))
+            return True
+
+    def _clear_infra_grace_if(self, tid, since_ms):
+        """心跳撤销面锁内复核（R3，mark 同型）：grace.since_ms 仍是判定
+        那份才清——窗内门体可能已装新宽限（reverify 重验再败）或任务已
+        除籍，陈旧清除不得误伤新周期。"""
+        with self._store.uow():
+            fresh = self._store.get_task(tid)
+            g = (fresh.gate.verify_infra_grace if fresh is not None else None)
+            if fresh is None or not g or g.get("since_ms") != since_ms:
+                return False
+            self._store.upsert_task(dataclasses.replace(
+                fresh,
+                gate=dataclasses.replace(fresh.gate, verify_infra_grace=None),
+                updated_ms=self._now()))
+            return True
 
     # ---- F110 交付终局观测 ----
 
@@ -424,7 +720,7 @@ class HealthService:
 
     def escalate(self, kind, tid, raw=None, streak=None):
         """失控拍人：正文服务权威合成；raw 为任务/worker 供给文本（不可信，
-        拍平防伪造服务行）。quiet 六类走 notify 通道＋邮件缝；沿
+        拍平防伪造服务行）。quiet 七类走 notify 通道＋邮件缝；沿
         dispatcher_sid 上行至根任务拍根派发方（主会话，R25-A）。"""
         t = self._store.get_task(tid)
         if t is None:

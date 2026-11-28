@@ -467,6 +467,7 @@ def main_v3(backend):
     try:
         verify_timeout = verify_timeout_from_env()
         verify_ceiling = verify_ceiling_from_env()
+        verify_infra_grace = verify_infra_grace_from_env()  # Req: F130
         quick_files, quick_lines = quick_limits_from_env()
     except ValueError as e:
         print(str(e), file=sys.stderr)
@@ -484,6 +485,7 @@ def main_v3(backend):
                         gitx=Gitx(instance_id=instance_identity(home)),
                         verify_timeout=verify_timeout,
                         verify_ceiling=verify_ceiling,
+                        verify_infra_grace=verify_infra_grace,  # Req: F130
                         quick_max_files=quick_files,
                         quick_max_lines=quick_lines, backend=backend)
     except (ValueError, StorageError, OSError) as e:

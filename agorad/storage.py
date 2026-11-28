@@ -30,7 +30,7 @@ from agorad.domain import (Approval, ApprovalState, Artifact, BaseProbe,
                            GateState, MailCursor, Message, Task, Timer,
                            TimerState, VerifySpec, epoch_ms)
 
-SCHEMA_VERSION = 7  # v7＝tasks.harness（Req: F184）；v6＝timers.body/created_by/client_key（Req: F145）；v5＝task_delivery.delivered_at_ms（F144）；v4＝conflict_files_json（F137）；v3＝14 表基线
+SCHEMA_VERSION = 8  # v8＝task_gate.infra_grace/infra_backstop＋tasks.blocked_reason（Req: F130）；v7＝tasks.harness（Req: F184）；v6＝timers.body/created_by/client_key（Req: F145）；v5＝task_delivery.delivered_at_ms（F144）；v4＝conflict_files_json（F137）；v3＝14 表基线
 BUSY_TIMEOUT_MS = 5000
 
 # 设计 §4 表清单（枚举权威，14 名；任务页计数「15」系笔误）
@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS tasks(
   verify_pending INTEGER NOT NULL DEFAULT 0,
   verify_base_exempt INTEGER NOT NULL DEFAULT 0, review_cmd TEXT,
   harness TEXT NOT NULL DEFAULT 'opencode',  -- Req: F184 worker 宿主
+  blocked_reason TEXT,  -- Req: F130 blocked 归因（exhausted 终局）
   after_json TEXT NOT NULL DEFAULT '[]',
   legacy_extra_json TEXT NOT NULL DEFAULT '{}',
   UNIQUE(root_sid, client_key));
@@ -78,7 +79,8 @@ CREATE TABLE IF NOT EXISTS task_gate(
   in_gate INTEGER NOT NULL DEFAULT 0, gate_env TEXT,
   pending_cancel INTEGER NOT NULL DEFAULT 0, pending_cancel_reason TEXT,
   gate_artifact_json TEXT, review_cache_json TEXT,
-  review_fail_streak INTEGER NOT NULL DEFAULT 0, probe_json TEXT);
+  review_fail_streak INTEGER NOT NULL DEFAULT 0, probe_json TEXT,
+  infra_grace_json TEXT, infra_backstop_ms INTEGER);  -- Req: F130 尾列
 CREATE TABLE IF NOT EXISTS timers(
   id TEXT PRIMARY KEY,
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -192,7 +194,8 @@ _TASK_SCALARS = (  # 域标量列（DDL 顺序）；after/legacy_extra 走 JSON 
     "updated_ms", "fail_streak", "cancel_reason", "waiting_on", "client_key",
     "last_seen_ms", "project_dir", "target_branch", "env_dir", "env_base",
     "commit_sha", "rebased_from", "verify_pending", "verify_base_exempt",
-    "review_cmd", "harness")  # Req: F184 harness 尾列（旧库 ALTER 补列零位移）
+    "review_cmd", "harness",
+    "blocked_reason")  # Req: F184/F130 尾列（旧库 ALTER 补列零位移）
 _TASK_COLS = ", ".join([*_TASK_SCALARS, "after_json", "legacy_extra_json"])
 _TASK_UPSERT = ", ".join(
     f"{n}=excluded.{n}" for n in
@@ -273,6 +276,19 @@ class Storage:
                         conn.execute("ALTER TABLE tasks ADD COLUMN "
                                      "harness TEXT NOT NULL "
                                      "DEFAULT 'opencode'")
+                    gate_cols = {r[1] for r in conn.execute(
+                        "PRAGMA table_info(task_gate)")}
+                    if "infra_grace_json" not in gate_cols:  # v8（Req: F130）
+                        conn.execute(
+                            "ALTER TABLE task_gate ADD COLUMN "
+                            "infra_grace_json TEXT")
+                    if "infra_backstop_ms" not in gate_cols:
+                        conn.execute(
+                            "ALTER TABLE task_gate ADD COLUMN "
+                            "infra_backstop_ms INTEGER")
+                    if "blocked_reason" not in task_cols:  # v8（Req: F130）
+                        conn.execute("ALTER TABLE tasks ADD COLUMN "
+                                     "blocked_reason TEXT")
                     # v6 索引（Req: F145）：键命名空间按任务＋任务面查询
                     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS "
                                  "idx_timers_task_client_key "
@@ -289,6 +305,11 @@ class Storage:
                         "INSERT OR IGNORE INTO schema_migrations "
                         "VALUES(?,?,?)",
                         (7, "v7-tasks-harness",
+                         epoch_ms(time.time())))
+                    conn.execute(
+                        "INSERT OR IGNORE INTO schema_migrations "
+                        "VALUES(?,?,?)",
+                        (8, "v8-gate-infra-grace",
                          epoch_ms(time.time())))
                     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                     conn.execute("COMMIT")
@@ -422,12 +443,16 @@ class Storage:
         c.execute(
             "INSERT INTO task_gate(task_id,in_gate,gate_env,pending_cancel,"
             "pending_cancel_reason,gate_artifact_json,review_cache_json,"
-            "review_fail_streak,probe_json) VALUES(?,?,?,?,?,?,?,?,?)",
+            "review_fail_streak,probe_json,infra_grace_json,infra_backstop_ms)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (t.id, t.gate.in_gate, t.gate.gate_env, t.gate.pending_cancel,
              t.gate.pending_cancel_reason, _json(art) if art else None,
              _json(t.gate.review_cache) if t.gate.review_cache is not None else None,
              t.gate.review_fail_streak,
-             _json(dataclasses.asdict(t.probe)) if t.probe else None))
+             _json(dataclasses.asdict(t.probe)) if t.probe else None,
+             _json(t.gate.verify_infra_grace)
+             if t.gate.verify_infra_grace is not None else None,
+             t.gate.verify_infra_backstop))
         return t
 
     def tasks_all(self):
@@ -466,8 +491,9 @@ class Storage:
                        "FROM task_delivery WHERE task_id=?")
         g = one("SELECT in_gate,gate_env,pending_cancel,"
                 "pending_cancel_reason,gate_artifact_json,review_cache_json,"
-                "review_fail_streak,probe_json FROM task_gate WHERE task_id=?")
-        g = g or (None,) * 8
+                "review_fail_streak,probe_json,infra_grace_json,"
+                "infra_backstop_ms FROM task_gate WHERE task_id=?")
+        g = g or (None,) * 10
         scalars = dict(zip(
             ("id", "state", "title", "goal", "req_id", "model", "quick",
              "deliverable", "chain_depth", "root_sid", "dispatcher_sid",
@@ -475,13 +501,13 @@ class Storage:
              "cancel_reason", "waiting_on", "client_key", "last_seen_ms",
              "project_dir", "target_branch", "env_dir", "env_base", "commit",
              "rebased_from", "verify_pending", "verify_base_exempt",
-             "review_cmd", "harness"), row[:29]))  # Req: F184 harness 尾列
+             "review_cmd", "harness", "blocked_reason"), row[:30]))  # 尾列
         for k in ("quick", "verify_pending", "verify_base_exempt"):
             scalars[k] = bool(scalars[k])  # INTEGER→bool（域类型保真；同 in_gate 口径）
         return Task(
             **scalars,
-            after=tuple(json.loads(row[29])),
-            legacy_extra_json=row[30],
+            after=tuple(json.loads(row[30])),
+            legacy_extra_json=row[31],
             verify=VerifySpec(*verify) if verify else VerifySpec(),
             delivery=(DeliveryState(*delivery[:8],
                                     conflict_files=json.loads(delivery[8])
@@ -496,7 +522,9 @@ class Storage:
                 gate_artifact=(Artifact(task_id=tid, **json.loads(g[4]))
                                if g[4] else None),
                 review_cache=json.loads(g[5]) if g[5] else None,
-                review_fail_streak=g[6]))
+                review_fail_streak=g[6],
+                verify_infra_grace=(json.loads(g[8]) if g[8] else None),
+                verify_infra_backstop=g[9]))
 
     # ---- timers / approvals（断言4/5）----
 

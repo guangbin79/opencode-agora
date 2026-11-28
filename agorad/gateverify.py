@@ -240,7 +240,8 @@ class GateVerifyService:
                  artifacts: ArtifactSink | None = None,
                  home="", clock=None, injector=None,
                  verify_timeout=300, verify_ceiling=None,
-                 verify_profiles=None, timers=None):
+                 verify_profiles=None, timers=None,
+                 infra_grace_ms=1_800_000):
         self._store, self._gitx, self._runner = store, gitx, runner
         self._msg, self._tasksvc = messaging, tasksvc
         self._timers = timers  # Req: F145 门体终态路径自动取消 pending timer
@@ -255,6 +256,7 @@ class GateVerifyService:
         self._verify_timeout = verify_timeout
         self._verify_ceiling = verify_ceiling
         self._verify_profiles = verify_profiles or {}
+        self._infra_grace_ms = infra_grace_ms  # Req: F130 宽限窗（ms）
         self._lane = {}  # Req: F144 F116 内存 lane 投影（tid→dict，v2 同款不落盘）
 
     def _autocancel_timers(self, tid, state, now):
@@ -436,8 +438,9 @@ class GateVerifyService:
             now = self._now()
             with self._store.uow():  # 门闩＋gate_env＋事件同事务
                 fresh = self._store.get_task(tid)
-                gate = dataclasses.replace(fresh.gate, in_gate=True,
-                                           gate_env=integration)
+                gate = dataclasses.replace(
+                    fresh.gate, in_gate=True, gate_env=integration,
+                    verify_infra_grace=None)  # Req: F130 转 in_gate 撤销宽限计时
                 self._store.upsert_task(dataclasses.replace(
                     fresh, gate=gate, updated_ms=now))
                 self._store.append_event(self._ev(
@@ -722,8 +725,10 @@ class GateVerifyService:
                                 "不存在/不可执行）——非活不达标，无需自愈重试；"
                                 "已升级派发方处置，等待通知即可")
             return "dead"
-        if classify_failure(rc, out) == "signal":  # Req: F122
+        if classify_failure(rc, out) == "signal":  # Req: F122；宽限兜底 Req: F130
             self._audit(tid, "verify_infra_failed", rc=rc)
+            if self._infra_park(tid, rc, art):  # 兜底终局已在体内收口
+                return "infra"
             self._escalate(tid, "verify-infra",
                            f"exit={rc} {out[-_RAW_TAIL:]}"
                            f"{self._art_line(art)}")
@@ -922,6 +927,8 @@ class GateVerifyService:
             return "dead"
         if classify_failure(rc, out) == "signal":
             self._audit(tid, "verify_infra_failed", rc=rc)
+            if self._infra_park(tid, rc, art):  # Req: F130 兜底终局已在体内收口
+                return "infra"
             self._escalate(tid, "verify-infra",
                            f"exit={rc} {out[-_RAW_TAIL:]}"
                            f"{self._art_line(art)}")
@@ -937,6 +944,55 @@ class GateVerifyService:
                 reason=where[0])
             return "reopened"
         return None
+
+    def _infra_park(self, tid, rc, art):  # Req: F130
+        """signal 驻留 done 宽限兜底（v2 gate._verify_infra 的 F130 半面）：
+        兜底标记在身再败＝终局 blocked（verify_infra_backstop_exhausted，
+        gate_overrun→blocked 同构专用边）＋verify-infra 升级＋blocked 通知
+        ——不再驻留不再重排；首败登记宽限计时（health tick 到点派发方仍
+        零动作→自动重排恰一次，ag-aa8798 判例 13h 死锁防复发）。返回
+        True＝exhausted 终局已收口（调用方免通用升级/通知），False＝已装
+        计时（含锁内竞态标记被撤——按新周期首败落回装计时，不留无计时
+        驻留）。"""
+        fresh = self._store.get_task(tid)
+        if fresh is None:
+            return False
+        now = self._now()
+        if fresh.gate.verify_infra_backstop:
+            blocked = False
+            with self._store.uow():
+                fresh = self._store.get_task(tid)
+                if (fresh is not None
+                        and fresh.gate.verify_infra_backstop is not None
+                        and fresh.state == "done"):
+                    task = task_transition(fresh, "blocked",
+                                           infra_exhausted=True, now_ms=now)
+                    task = dataclasses.replace(
+                        task, blocked_reason="verify_infra_backstop_exhausted")
+                    self._store.upsert_task(task)
+                    blocked = True
+            if blocked:
+                self._escalate(tid, "verify-infra",
+                               f"exit={rc} backstop exhausted"
+                               f"{self._art_line(art)}")
+                self._result(tid, f"任务 {tid} verify 机械失败再发（宽限兜底"
+                              f"重排后仍 signal，exit={rc}）——已 blocked"
+                              "（verify_infra_backstop_exhausted，非质量败）；"
+                              f"处置后重派或取消{self._art_line(art)}")
+                return True
+            # 竞态窗：锁内复核见标记已被 reverify 撤（owner 复活重置周期）
+            # ——本次 signal 视作新周期首败，落回装计时路径
+        grace = {"deadline_ms": now + self._infra_grace_ms, "since_ms": now}
+        with self._store.uow():
+            fresh = self._store.get_task(tid)
+            if fresh is None:
+                return False
+            self._store.upsert_task(dataclasses.replace(
+                fresh,
+                gate=dataclasses.replace(fresh.gate,
+                                         verify_infra_grace=grace),
+                updated_ms=now))
+        return False
 
     def _conflict(self, tid, before):
         """F32 同步冲突弹回：重开不计质量连败，目标主检出不动。"""

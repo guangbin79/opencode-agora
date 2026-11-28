@@ -214,13 +214,15 @@ class GateDeliveryService(GateVerifyService):
                  anchors=None, artifacts=None, home="", clock=None,
                  injector=None, verify_timeout=300, verify_ceiling=None,
                  verify_profiles=None, quick_max_files=3, quick_max_lines=30,
-                 lock_wait_s=300.0, roster_path="", timers=None):
+                 lock_wait_s=300.0, roster_path="", timers=None,
+                 infra_grace_ms=1_800_000):
         super().__init__(store, gitx, runner, messaging=messaging,
                          tasksvc=tasksvc, anchors=anchors, artifacts=artifacts,
                          home=home, clock=clock, injector=injector,
                          verify_timeout=verify_timeout,
                          verify_ceiling=verify_ceiling,
-                         verify_profiles=verify_profiles, timers=timers)
+                         verify_profiles=verify_profiles, timers=timers,
+                         infra_grace_ms=infra_grace_ms)  # Req: F130
         self._quick_max_files = quick_max_files
         self._quick_max_lines = quick_max_lines
         self._lock_wait_ms = max(0.0, float(lock_wait_s)) * 1000

@@ -43,6 +43,9 @@ _AFTER_OK = frozenset({"merged", "closed", "cancelled"})  # cancelled 须非 dep
 _FROZEN = frozenset({"cancelled", "closed", "merged"})    # cancel 不触碰（merged 不逆转）
 _WAIT_DONE = frozenset({"merged", "closed", "cancelled", "blocked"})  # F124 解析终态集
 _TERMINAL_NOTIFY = frozenset({"merged", "closed", "blocked", "cancelled"})
+# Req: F160 stalled running 重派判僵阈（doctor 同口径 20min，与 healthsvc
+# STALE_AFTER_MS 同值；分层禁兄弟 import 故本地字面量，注入可覆盖）
+_STALE_AFTER_MS = 20 * 60 * 1000
 _REQ_DOC = pathlib.Path("docs") / "reqs" / "opencode-agora.md"
 _REQ_ENTRIES = pathlib.Path("docs") / "reqs" / "entries"  # Req: F193
 _REQ_ID_RE = re.compile(r"F[0-9]+")
@@ -150,13 +153,15 @@ class TaskService:
     def __init__(self, store: TaskRepo, gitx: Gitx, oc: SessionFactory, *,
                  messaging: Notifier | None = None, home="", clock=None,
                  max_depth=_MAX_DEPTH, quota=_QUOTA,
-                 seen_window_ms=SEEN_WINDOW_MS, timers=None):
+                 seen_window_ms=SEEN_WINDOW_MS, timers=None,
+                 stale_after_ms=_STALE_AFTER_MS):
         self._store, self._gitx, self._oc = store, gitx, oc
         self._msg = messaging
         self._timers = timers  # Req: F145 终态路径同 UoW 自动取消 pending timer
         self._home = str(home)
         self._clock = clock or (lambda: epoch_ms(time.time()))
         self._max_depth, self._quota = max_depth, quota
+        self._stale_after_ms = stale_after_ms  # Req: F160 重派判僵阈
         self._seen_window_ms = seen_window_ms
         self._seen = {}       # tid -> candidate last_seen_ms（内存态）
         self._seen_flushed = {}  # tid -> 上次持久时点（批量窗节流锚）
@@ -347,10 +352,74 @@ class TaskService:
     def dispatch(self, tid, actor_sid, role):
         t = self._get(tid)
         self._own(t, actor_sid, role)
-        if t.state not in ("todo", "blocked"):
+        return self._dispatch_as(tid, actor_sid, t)
+
+    def redispatch_stalled(self, tid):
+        """Req: F160 僵死梯子机械兜底的 daemon 权威面（v2 语义平移）：
+        health 在 nudge 后退避窗零产出时调用的自动重派。不走角色闸（daemon
+        口径，同 recover.reinject；stalled 边重派自身也非 worker 面），
+        归属 sid 取行内 dispatcher_sid——重派不改变 ownership、审计 actor
+        不伪称 worker；沿用 dispatch 全部守卫（_stalled_running
+        fail-closed/身份卫兵/env 自愈/配额），Rejected 向上抛由调用方收口
+        升级拍人。"""
+        t = self._get(tid)
+        return self._dispatch_as(tid, t.dispatcher_sid or "root", t)
+
+    def _stalled_running(self, t):
+        """ag-d1d8c1：running+stalled 可重派判定（v2 语义平移）。
+        fail-closed 让位语义（评审 round-1 高危封闭）：会话死（None）归
+        reinject 自愈车道——重派抢跑会与 tick reinject 并发双 oc.create
+        双绑同一 env；busy（F28 同款 updated>idle）回合进行中免判；oc
+        探测失败宁拒派不双跑；名下未结案子任务＝重派丢所有权（reinject
+        有子链改绑语义、本车道无）fail-closed 让位归 cancel 先清子链或
+        reinject 车道（round-4 终审）；门内/受控等待自免（正常态）。
+        回 (僵态基线 ts_ms 或 None, cause)——cause 落拒绝文案作
+        fail-closed 审计。"""
+        wsid = t.worker_sid
+        if not wsid:
+            return None, "no_worker"
+        if any(x.dispatcher_sid == wsid and x.state not in _FROZEN
+               for x in self._store.tasks_all()):
+            return None, "open_children"
+        try:
+            data = self._oc.session(wsid)
+        except Exception:  # shortcut: 裸 except 兜 oc 探测全部失败形态（F28 同款）
+            return None, "oc_down"
+        if data is None:
+            return None, "session_dead"
+        tm = data.get("time") or {}  # 缺形状→不 busy→照判（health 安全回退口径）
+        if (tm.get("updated") or 0) > (tm.get("idle") or 0):
+            return None, "busy"
+        base = t.last_seen_ms or t.created_ms or 0
+        if (t.gate.in_gate or (t.waiting_on and t.state == "running")
+                or self._now() - base <= self._stale_after_ms):
+            return None, "fresh"
+        born = tm.get("created") or 0  # oc time 为 ms epoch
+        if born > base:
+            # 行基线早于当前 worker 出生（reinject/重派只换绑不刷基线）——僵证
+            # 起点钳到出生重判：替换会话未干活时按未判拒绝（session_young），
+            # 钳后超僵态阈即否决自然过期（round-3：非永久，惰性替换照样可重派）
+            base = born
+            if self._now() - born <= self._stale_after_ms:
+                return None, "session_young"
+        return base, "stale"
+
+    def _dispatch_as(self, tid, actor_sid, t):
+        stale_note = None
+        if t.state not in ("todo", "blocked", "running"):
             self._reject(tid, actor_sid, "conflict",
-                         f"{t.state} 不可派发（仅 todo/blocked；stalled "
-                         "running 重派归 T10 健康面）")
+                         f"{t.state} 不可派发（仅 todo/blocked）")
+        if t.state == "running":  # ag-d1d8c1：stalled 的 running 可重派
+            base, why = self._stalled_running(t)
+            if base is None:
+                self._reject(tid, actor_sid, "conflict",
+                             f"running 不可重派（{why}；stalled 可重派；"
+                             "仅 todo/blocked）")
+            stale_note = (f"stalled_redispatch "
+                          f"stale_age_s={max(0, int((self._now() - base) / 1000))}")
+            if t.last_seen_ms:  # v2 同款证据尾缀（在场时随审计）
+                stale_note += (f" last_seen_age_s="
+                               f"{max(0, int((self._now() - t.last_seen_ms) / 1000))}")
         if t.verify.state != "registered" and not t.verify_pending:
             self._reject(tid, actor_sid, "conflict",
                          "verify 未登记——create 传 verify_cmd 原子登记，或建单"
@@ -462,8 +531,11 @@ class TaskService:
             # ＝per-dispatch 唯一键位，旧活牌本尊文件零覆写）
             with self._store.uow():
                 fresh = self._store.get_task(tid)  # 身份卫兵（read-decide-write）
-                if (fresh.state not in ("todo", "blocked")
+                if (fresh.state not in ("todo", "blocked", "running")
+                        or (fresh.state == "running" and t.state != "running")
                         or fresh.worker_sid != t.worker_sid):
+                    # running 仅当预检也判过 running（stalled 边）才放行——
+                    # todo/blocked 预检后窗内漂移到 running＝他车道接管（TOCTOU）
                     raise _GuardConflict(
                         "conflict", f"{tid}: running 不可重派（session_replaced）")
                 if fresh.chain_depth >= self._max_depth:  # 守卫内复核（B7）
@@ -487,7 +559,9 @@ class TaskService:
                     delivery=delivery if delivery is not None else fresh.delivery)
                 self._store.upsert_task(self._merge_seen(task))
                 self._store.append_event(self._ev(
-                    now, actor_sid, EV_DISPATCHED, tid, {"worker": wsid}))
+                    now, actor_sid, EV_DISPATCHED, tid,
+                    {"worker": wsid, **({"note": stale_note}
+                                        if stale_note else {})}))
                 if report:  # 物化审计（ag-0d2daa）
                     self._store.append_event(self._ev(
                         now, actor_sid, "checkout_materialize", tid,
@@ -884,6 +958,16 @@ class TaskService:
         with self._store.uow():
             self._store.append_event(self._ev(
                 self._now(), actor_sid, "reverify", tid))
+            # Req: F130 宽限兜底撤销：dispatcher 亲自动作＝owner 活着，计时与
+            # 兜底标记一并清零（后续 infra 驻留重新走完整宽限周期，服务不干预）
+            fresh = self._store.get_task(tid)
+            if fresh is not None:
+                self._store.upsert_task(dataclasses.replace(
+                    fresh,
+                    gate=dataclasses.replace(
+                        fresh.gate, verify_infra_grace=None,
+                        verify_infra_backstop=None),
+                    updated_ms=self._now()))
         return {"ok": True, "requeued": True}
 
     def deliver(self, tid, actor_sid, role, outcome, commit, base=None,

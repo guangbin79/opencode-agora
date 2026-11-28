@@ -10,33 +10,43 @@
 明为准）；6 判僵（20min 阈、busy/waiting_on/in_gate/gate_resource.waiting
 免判、边沿复位再拍、×4 退避封顶 24h、env-gone 每丢失周期恰一次）；7
 wait_scan（终态清 waiting_on＋审计＋双通知、CAS 并发换登记不抹）；8
-escalate（六类 quiet 走 notify＋邮件缝、正文权威合成、供给文本拍平不可
+escalate（七类 quiet 走 notify＋邮件缝、正文权威合成、供给文本拍平不可
 伪造、沿 dispatcher_sid 上行至根）；9 nudge（自检注入恰一次、失败不重试
 不阻断）；10 delivery_watch（awaiting_external 超龄 external-stale、merged
 未出版 unpublished（gitx Protocol 投影）、退避同口径）；11 last_seen 批量
 窗（节流合并写、崩溃最多丢一窗——时钟注入）；12 recover 协作钩（reinject
 决策可桩化、oc 不可达轮整体免判不误杀）。FaultInjector/临时 home 复用
 v3_harness；消息面接真 MessagingService；touch 面接真 TaskService。
+13 僵死梯子后半段（Req: F205/F160——nudge 布防/产出判据撤销、零产出
+自动重派＋fail_streak 爬梯、达限/无重派边/被拒只升级 zombie、事务窗
+kill 原子收敛不双派）；14 verify_infra 宽限兜底（Req: F130——门侧 signal
+首败装计时/exhausted 终局 blocked、health tick 到点重排恰一次、五撤销
+面、CAS 落账、AGORA_VERIFY_INFRA_GRACE fail-fast＋装配注入）。
 """
 import dataclasses
 import json
 import os
 import stat
 import unittest
+from unittest import mock
 
-from agorad import domain
+from agorad import compose, domain
 from agorad.authsvc import TASK_DOMAIN, AuthService, _TASK_ROW_OPTIONAL
 from agorad.contracts import CATALOG, ContractError
-from agorad.domain import Credential, DeliveryState, GateState, VerifySpec
+from agorad.domain import (Credential, DeliveryState, GateState, VerifySpec,
+                           task_transition)
 from agorad.gitstore import GitStore
-from agorad.healthsvc import (CAP_MS, GAP0_MS, KIND_DISPATCHER_DEAD,
-                              KIND_ENV_GONE, KIND_EXT_STALE, KIND_REINJECT,
-                              KIND_STALLED, KIND_UNPUBLISHED,
-                              QUIET_ESCALATES, HealthService)
+from agorad.healthsvc import (CAP_MS, GAP0_MS, INFRA_GRACE_MS,
+                              KIND_DISPATCHER_DEAD, KIND_ENV_GONE,
+                              KIND_EXT_STALE, KIND_REINJECT, KIND_STALLED,
+                              KIND_UNPUBLISHED, KIND_ZOMBIE, QUIET_ESCALATES,
+                              HealthService)
 from agorad.mail import send_email  # Req: F207
+from agorad.main import verify_infra_grace_from_env
 from agorad.messaging import MessagingService
 from agorad.storage import Storage
 from agorad.tasksvc import TaskService
+from tests import test_v3_gate_port as gateport
 from tests import v3_harness as harness
 
 DISPATCHER, ROOT, WORKER = "ses-d1", "ses-root", "ses-w1"
@@ -720,7 +730,7 @@ class TestEscalate(_Base):  # 断言8
     def test_non_quiet_wakes_without_email(self):
         self.seed("ag-e", state="running", worker_sid=WORKER)
         self.health.escalate(KIND_REINJECT, "ag-e")
-        self.assertEqual(self.emails, [])  # 邮件例外只属 quiet 六类
+        self.assertEqual(self.emails, [])  # 邮件例外只属 quiet 七类
         self.assertTrue(any(k == "escalate" for k, _ in self.bodies(
             DISPATCHER)))
 
@@ -1199,6 +1209,831 @@ class TestEscalateEmailOptIn(_Base):
         self.assertEqual(calls, [])  # 零外呼：runner 不被触
         self.assertEqual(self._email_events("ag-em"), [])  # 零审计＝零外呼
         self.assertIn("escalate", self.events("ag-em"))  # 拍人不因未配置受影响
+
+
+class _RedispatchStub:
+    """daemon 重派面桩（v2 同款）：calls 记调用；outcome 异常实例即抛
+    （health 收口升级）。"""
+
+    def __init__(self, outcome=None):
+        self.calls, self.outcome = [], outcome
+
+    def touch_seen(self, tid, worker_sid=None, now_ms=None):
+        return True
+
+    def redispatch_stalled(self, tid):
+        self.calls.append(tid)
+        if self.outcome is not None:
+            raise self.outcome
+        return True
+
+
+class TestZombieLadder(_Base):  # Req: F205 断言13（F160 梯后半语义段平移）
+    """nudge 后退避窗零产出机械兜底：产出锚布防/撤销、零产出自动重派＋
+    fail_streak 爬梯、达限/无重派边/被拒只升级 zombie、崩溃窗原子收敛。
+
+    时间旅行＝v2 _arm_and_travel 同手法（时钟冻结，拨 _nudged 条目的
+    ts；_stale_esc 退避账不动——补 nudge/再拍语义依赖其未到期）。"""
+
+    def _zombie(self, tid="ag-z", state="running", **extra):
+        """播种僵尸：超阈候选（created 钉 1）＋活 worker（非 busy）＋一次
+        tick 完成边沿拍僵＋nudge 布防。返回桩。"""
+        stub = _RedispatchStub()
+        self.health._tasks = stub
+        self.seed(tid, state=state, worker_sid=WORKER, created_ms=1,
+                  last_seen_ms=None, **extra)
+        self.oc.sessions[WORKER] = {"time": {"updated": 0, "idle": 1}}
+        self.health.tick()
+        self.assertIn(tid, self.health._nudged)  # nudge 成功即布防
+        return stub
+
+    def _arm_and_travel(self, tid, extra=1_000):
+        """布防后把 nudge 时刻拨到退避窗外（测试免真实等待）。"""
+        ts, upd, msg, gap, wsid, st = self.health._nudged[tid]
+        self.health._nudged[tid] = (ts - gap - extra, upd, msg, gap, wsid, st)
+
+    def put_msg(self, tid, kind="note", frm=WORKER, to=DISPATCHER, ts_ms=None,
+                body="m"):
+        with self.storage.uow():
+            self.storage.insert_message(
+                ts_ms=self.clock.ms if ts_ms is None else ts_ms,
+                task_id=tid, kind=kind, from_sid=frm, to_sid=to, body=body)
+
+    def _upsert(self, tid, **kw):
+        with self.storage.uow():
+            fresh = self.storage.get_task(tid)
+            self.storage.upsert_task(dataclasses.replace(fresh, **kw))
+
+    def _transition(self, tid, to, **kw):
+        with self.storage.uow():
+            fresh = self.storage.get_task(tid)
+            self.storage.upsert_task(task_transition(fresh, to, **kw))
+
+    def zombie_bodies(self):
+        return [b for k, b in self.bodies(DISPATCHER)
+                if k == "escalate" and "失控[zombie]" in b]
+
+    def nudges(self):
+        # 自检注入＝worker 定向直注（auto_redispatch 的 process 通知也走
+        # 直注到 dispatcher——须按 sid 过滤）
+        return [e for e in self.oc.injects if len(e) == 2 and e[0] == WORKER]
+
+    def test_nudge_prompt_demands_note_anchor(self):  # Req: F160①
+        """自检词强制产出锚：结论必须 post(kind=note) 一条（零产出可机械判定）。"""
+        self._zombie()
+        text = self.nudges()[0][1]
+        self.assertIn("post(kind=note)", text)
+        self.assertIn("产出锚", text)
+        self.assertIn("零产出", text)
+
+    def test_nudge_failure_never_arms_window(self):  # Req: F160②
+        """nudge 未达 worker（注入面故障）：不布防——无从要求产出锚。"""
+        self.seed("ag-z", state="running", worker_sid=WORKER, created_ms=1)
+        self.oc.sessions[WORKER] = {"time": {"updated": 0, "idle": 1}}
+        self.oc.inject_fails = True
+        self.health.tick()
+        self.assertEqual(self.health._nudged, {})
+        self.assertTrue(any(k == "escalate" and "失控[stalled]" in b
+                            for k, b in self.bodies(DISPATCHER)))  # 拍人照常
+
+    def test_zero_output_auto_redispatches_with_audit_and_mail(self):  # Req: F160②③
+        """窗内不动、窗尽零产出→自动重派＋fail_streak 爬升＋审计＋通知＋邮件。"""
+        stub = self._zombie()
+        self.health.tick()  # 窗内：等待产出锚
+        self.assertEqual(stub.calls, [])
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, ["ag-z"])  # 机械重派恰一次
+        self.assertEqual(self.storage.get_task("ag-z").fail_streak, 1)  # 爬梯
+        ev = [e for e in self.storage.events_for_task("ag-z")
+              if e.event == "auto_redispatch"]
+        self.assertEqual(len(ev), 1)
+        self.assertIn("fail_streak=0->1", ev[0].detail["note"])  # 证据随审计
+        self.assertIn("window_s=", ev[0].detail["note"])
+        self.assertTrue(any(k == "process" and "自动重派" in b
+                            for k, b in self.bodies(DISPATCHER)))
+        self.assertEqual(len(self.emails), 2)  # stalled 拍＋自动重派
+        self.assertIn("失控[stalled]", self.emails[0][1])
+        self.assertIn("自动重派", self.emails[1][1])
+        self.assertNotIn("ag-z", self.health._nudged)  # 梯级消费即销账
+        self.assertEqual(self.zombie_bodies(), [])  # 成功不升级
+
+    def test_anchor_note_disarms(self):  # Req: F160①②
+        """窗内回发 note（产出锚）＝有产出：销账不动作。"""
+        stub = self._zombie()
+        self.put_msg("ag-z", body="自检结论：正常推进")
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])
+        self.assertNotIn("ag-z", self.health._nudged)
+        self.assertEqual(self.zombie_bodies(), [])
+
+    def test_last_seen_advance_alone_still_zero_output(self):  # Req: F160②（ag-d17587）
+        """仅 last_seen 前移不构成产出（插件后台轮询刷 touch 微光实证）：
+        无新消息/业务行更新＝仍零产出，照常机械重派接管。"""
+        stub = self._zombie()
+        self._upsert("ag-z", last_seen_ms=self.clock.ms)  # 心跳前移：updated 不动
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, ["ag-z"])
+        self.assertEqual(self.storage.get_task("ag-z").fail_streak, 1)
+
+    def test_business_row_update_disarms(self):  # Req: F160②（ag-d17587）
+        """业务行更新（状态未迁移）＝有效产出：解除布防不动作。"""
+        stub = self._zombie()
+        self.clock.advance(5_000)
+        self._upsert("ag-z", updated_ms=self.clock.ms)  # 业务行更新
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])
+        self.assertNotIn("ag-z", self.health._nudged)
+        self.assertEqual(self.zombie_bodies(), [])
+
+    def test_busy_at_window_end_defers_not_consumes(self):  # Req: F160②（终闸 B 册）
+        """窗尽时 worker 回合进行中（busy）：顺延不销不拍——硬判会撞
+        redispatch_stalled 的 busy fail-closed＝zombie 误报＋梯级误消费；
+        回合结束下轮照判零产出走兜底。"""
+        stub = self._zombie()
+        self.oc.sessions[WORKER] = {"time": {"updated": self.clock.ms,
+                                             "idle": self.clock.ms - 60_000}}
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])  # 不动作
+        self.assertIn("ag-z", self.health._nudged)  # 顺延非销账
+        self.assertEqual(self.zombie_bodies(), [])  # 不误拍
+        self.oc.sessions[WORKER] = {"time": {"updated": self.clock.ms - 60_000,
+                                             "idle": self.clock.ms}}
+        self.health.tick()
+        self.assertEqual(stub.calls, ["ag-z"])  # 下轮照判：零产出兜底
+
+    def test_renudge_same_tick_defers_window_action(self):  # Req: F160②（终闸 B 册）
+        """补 nudge 与窗尽同 tick 对齐（busy 回落恰逢再拍退避到期）：先拍僵
+        补 nudge、后窗尽判定——同 tick 顺延一轮给 nudge 生效窗，下轮照判。"""
+        stub = self._zombie()
+        self.oc.sessions[WORKER] = {"time": {"updated": self.clock.ms,
+                                             "idle": self.clock.ms - 60_000}}
+        self.health.tick()  # busy 离集：_stale_seen 剪枝（再入集可再拍）
+        self.health._stale_esc["ag-z"] = (1, self.clock.ms - GAP0_MS - 1)
+        self.oc.sessions[WORKER] = {"time": {"updated": self.clock.ms - 60_000,
+                                             "idle": self.clock.ms}}
+        self._arm_and_travel("ag-z")  # 布防窗与再拍退避同刻到期
+        self.health.tick()  # 同 tick：stalled#2＋补 nudge＋窗尽顺延
+        self.assertEqual(len(self.nudges()), 2)  # 补 nudge 达 worker
+        self.assertIn("ag-z", self.health._nudged)  # 顺延非销账
+        self.assertEqual(stub.calls, [])  # 本轮不动作
+        self.health.tick()  # 下轮（无边沿重拍）：照判零产出
+        self.assertEqual(stub.calls, ["ag-z"])
+
+    def test_fail_streak_cap_escalates_only(self):  # Req: F160②③
+        """连败达限：不再自动重开，只 escalate(kind=zombie)＋审计＋邮件。"""
+        stub = self._zombie(fail_streak=3)
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])  # 零重派
+        self.assertEqual(self.storage.get_task("ag-z").fail_streak, 3)  # 不改账
+        bodies = self.zombie_bodies()
+        self.assertEqual(len(bodies), 1)
+        self.assertIn("达限", bodies[0])  # 拒因随不可信原文上行
+        self.assertIn("zombie", self.escalate_kinds("ag-z"))  # 审计行
+        self.assertIn("失控[zombie]", self.emails[-1][1])  # 邮件缝
+
+    def test_non_running_state_escalates_only(self):  # Req: F160②
+        """无自动重派边（dispatched 僵尸）：只升级不动作，报因带状态。"""
+        stub = self._zombie(state="dispatched")
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])
+        body = self.zombie_bodies()[0]
+        self.assertIn("state=dispatched", body)
+        self.assertIn("无自动重派边", body)
+
+    def test_redispatch_rejected_escalates_with_reason(self):  # Req: F160②③
+        """重派被拒（fail-closed 守卫，如 open_children）：拒因上行＋审计留痕。"""
+        stub = self._zombie()
+        stub.outcome = RuntimeError("open_children: 名下未结案子任务")
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertIn("open_children", self.zombie_bodies()[0])
+        self.assertEqual(self.events("ag-z", "auto_redispatch_rejected"),
+                         ["auto_redispatch_rejected"])
+
+    def test_worker_replaced_disarms(self):  # Req: F160②
+        """窗内 worker 已易主（reinject 重建/人工改绑）：他车道接管，免动作。"""
+        stub = self._zombie()
+        self._upsert("ag-z", worker_sid="ses-w2")
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])
+        self.assertEqual(self.zombie_bodies(), [])
+
+    def test_ladder_climbs_after_redispatch(self):  # Req: F160②（评审环 R1）
+        """重派后边沿复位：替换 worker 持续零产出时下轮重新拍僵＋nudge 新
+        worker 再布防——梯子逐级爬升（否则单梯级后静默孤儿化、达限不可达）。"""
+        stub = self._zombie()  # 梯级 1：escalate#1＋nudge#1＋布防
+        self._arm_and_travel("ag-z")
+        self.health.tick()  # 窗尽零产出：自动重派（fail_streak 0->1）＋边沿复位
+        self.assertEqual(stub.calls, ["ag-z"])
+        self.assertNotIn("ag-z", self.health._stale_seen)  # 边沿已弃＝可再触发
+        self.health._stale_esc["ag-z"] = (1, self.clock.ms - GAP0_MS - 1)
+        self.health.tick()  # 重新拍僵＋nudge 新 worker＋再布防
+        self.assertEqual(len(self.nudges()), 2)  # nudge#2 达 worker
+        self.assertIn("ag-z", self.health._nudged)  # 梯级 2 布防
+        esc_bodies = [b for k, b in self.bodies(DISPATCHER)
+                      if k == "escalate" and "失控[stalled]" in b]
+        self.assertIn("第 2 次升级", esc_bodies[-1])  # 拍人续档
+        self._arm_and_travel("ag-z")
+        self.health.tick()  # 梯级 2 窗尽再零产出：重派第二次（1->2）
+        self.assertEqual(stub.calls, ["ag-z", "ag-z"])
+        self.assertEqual(self.storage.get_task("ag-z").fail_streak, 2)
+
+    def test_ladder_survives_real_dispatch_reset(self):  # Req: F160②（评审环 R4）
+        """生产面记账：真 redispatch_stalled 走 transition(dispatched) 清零
+        fail_streak——爬升回填须保预检累计值（max），纯回读恒 0+1＝梯子恒 1
+        震荡、达限 zombie 永不可达（stub 桩测不出的真实形态）。"""
+        outer = self
+
+        class _ResettingStub(_RedispatchStub):
+            def redispatch_stalled(self, tid):
+                super().redispatch_stalled(tid)
+                with outer.storage.uow():  # 真面同款清零边
+                    fresh = outer.storage.get_task(tid)
+                    outer.storage.upsert_task(
+                        task_transition(fresh, "dispatched",
+                                        now_ms=outer.clock.ms))
+
+        stub = _ResettingStub()
+        self.health._tasks = stub
+        self.seed("ag-z", state="running", worker_sid=WORKER, created_ms=1,
+                  fail_streak=2)
+        self.oc.sessions[WORKER] = {"time": {"updated": 0, "idle": 1}}
+        self.health.tick()  # 边沿拍僵＋nudge＋布防
+        self.assertIn("ag-z", self.health._nudged)
+        self._arm_and_travel("ag-z")
+        self.health.tick()  # 窗尽零产出：重派（真清零边）＋记账
+        self.assertEqual(stub.calls, ["ag-z"])
+        self.assertEqual(self.storage.get_task("ag-z").fail_streak, 3)  # 2→3
+
+    def test_escalate_rows_not_counted_as_output(self):  # Req: F160②
+        """escalate 行 from 归 worker 边——服务合成非 worker 产出：窗内新
+        escalate 行不算产出锚，零产出照样兜底。"""
+        stub = self._zombie()
+        self.put_msg("ag-z", kind="escalate", body="失控[ext-stale] …")
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, ["ag-z"])  # escalate 行≠产出
+
+    def test_state_drift_not_reopened(self):  # Req: F160②（评审环 R2）
+        """布防窗内状态漂移不机械重开：blocked 离开候选集＝解除布防静默；
+        verify_failed 留在候选集＝新鲜行预检拦下，只升级报因带 state。"""
+        stub = self._zombie()  # 布防时快照行 state=running
+        self._transition("ag-z", "done")
+        self._transition("ag-z", "blocked", delivery_failure=True)
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(stub.calls, [])
+        self.assertEqual(self.zombie_bodies(), [])  # 解除布防非升级
+        stub2 = self._zombie(tid="ag-z2")  # 留候选集的漂移形态
+        self._transition("ag-z2", "done")
+        self._transition("ag-z2", "verify_failed")
+        self._arm_and_travel("ag-z2")
+        self.health.tick()
+        self.assertEqual(stub2.calls, [])  # 零重派：新鲜行预检拦下
+        body = [b for k, b in self.bodies(DISPATCHER)
+                if k == "escalate" and "失控[zombie]" in b][0]
+        self.assertIn("state=verify_failed", body)
+
+    def test_msg_face_read_failure_skips_action(self):  # Req: F160②（评审环 R2/R3）
+        """窗尽时消息面读故障＝产出不可判：宁漏杀不误杀——本轮零动作且回填
+        布防；读面恢复后下轮照常判定（锚在＝解除布防，非永久静默）。"""
+        stub = self._zombie()
+        self.put_msg("ag-z", body="自检结论：正常")  # 锚已在（读不到）
+
+        def boom():
+            raise OSError("scandir EIO")
+
+        orig = self.storage.messages_all
+        self.storage.messages_all = boom
+        try:
+            self._arm_and_travel("ag-z")
+            self.health.tick()  # 不抛、不动作
+            self.assertIn("ag-z", self.health._nudged)  # 回填布防＝下轮重读
+        finally:
+            self.storage.messages_all = orig
+        self.assertEqual(stub.calls, [])
+        self.health.tick()  # 读面恢复：锚已在→解除布防
+        self.assertEqual(stub.calls, [])
+        self.assertEqual(self.zombie_bodies(), [])
+        self.assertNotIn("ag-z", self.health._nudged)
+
+    def test_bad_ts_row_tolerated_keeps_semantics(self):  # Req: F160②（B 册）
+        """末条消息行 ts 坏形（bit-rot/手改账本成非数值）：沿缺 ts＝0 时序
+        口径收敛，布防面与窗尽面读 _task_msg_ts 皆不炸 tick；行在而 ts 不可
+        证 recency＝照零产出机械兜底（与缺 ts 行为一致）。"""
+        stub = _RedispatchStub()
+        self.health._tasks = stub
+        self.seed("ag-z", state="running", worker_sid=WORKER, created_ms=1)
+        self.oc.sessions[WORKER] = {"time": {"updated": 0, "idle": 1}}
+        self.put_msg("ag-z", ts_ms="not-a-number", body="坏 ts 产出锚")
+        self.health.tick()  # 布防面：坏 ts 行在场，拍僵＋nudge＋布防不抛
+        self.assertIn("ag-z", self.health._nudged)
+        self.assertEqual(self.health._task_msg_ts("ag-z"), 0)  # 坏 ts＝缺 ts
+        self._arm_and_travel("ag-z")
+        self.health.tick()  # 窗尽面：不抛；0 不构成产出证据
+        self.assertEqual(stub.calls, ["ag-z"])  # 照零产出重派
+        self.assertNotIn("ag-z", self.health._nudged)
+        for bad in ("nan", "inf", "1e999"):  # float 原生可解析的非有限值
+            self.put_msg("ag-z", ts_ms=bad, body="非有限值病理串")
+            self.assertEqual(self.health._task_msg_ts("ag-z"), 0,
+                             f"ts={bad} 须与缺 ts 同归 0（终闸 B 册 R1）")
+
+    def test_no_redispatch_face_degrades_to_escalate(self):  # Req: F160②
+        """未接重派面（tasks 缺席）：梯子到顶只升级（安全降级不空转）。"""
+        self._zombie()  # 面已接桩
+        self.health._tasks = None  # 拆面
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertIn("no redispatch face", self.zombie_bodies()[0])
+
+    def test_action_face_failure_rearms_audits_survives_tick(self):  # Req: F160②③（R3）
+        """窗尽动作面炸（升级落库 IO 故障）：不抛穿 tick，回填布防下轮重试
+        ＋auto_redispatch_error 审计留痕（防静默重试环不可观测）。"""
+        self._zombie(fail_streak=3)  # 达限只升级：动作面＝escalate 落库
+        orig = self.storage.append_event
+
+        def boom(ev):
+            if ev.event == "escalate":
+                raise OSError("ledger EIO")
+            orig(ev)
+
+        self.storage.append_event = boom
+        try:
+            self._arm_and_travel("ag-z")
+            self.health.tick()  # 不抛穿
+        finally:
+            self.storage.append_event = orig
+        self.assertIn("ag-z", self.health._nudged)  # 回填布防＝下轮重试
+        self.assertEqual(self.events("ag-z", "auto_redispatch_error"),
+                         ["auto_redispatch_error"])  # 失败留痕
+
+    def test_redispatch_crash_window_atomic_single_dispatch(self):  # Req: F160 崩溃恢复象限
+        """重派事务窗 kill 后重启收敛不双派：uow 原子回滚（行未迁移、旧
+        worker 绑定不动、新牌零残留）；重试恰一次派发，审计带 stalled 证据。"""
+        self.oc.create = (lambda env, boot, title=None, model=None:
+                          "ses-w2")
+        tid = self.seed("ag-cr", state="running", worker_sid=WORKER,
+                        created_ms=1)
+        self.oc.sessions[WORKER] = {"time": {"updated": 0, "idle": 1}}
+        self.injector.arm("uow", "before")
+        with self.assertRaises(Exception):
+            self.tasksvc.redispatch_stalled(tid)  # kill 于派发事务窗
+        t = self.storage.get_task(tid)
+        self.assertEqual((t.state, t.worker_sid, t.fail_streak),
+                         ("running", WORKER, 0))  # 零半状态
+        self.assertIsNone(self.storage.get_credential("ses-w2"))
+        self.injector.disarm("uow")
+        r = self.tasksvc.redispatch_stalled(tid)  # 重启收敛：重派恰一次
+        self.assertEqual(r["worker_sid"], "ses-w2")
+        self.assertEqual(self.storage.get_task(tid).state, "dispatched")
+        evs = [e for e in self.storage.events_for_task(tid)
+               if e.event == "dispatched"]
+        self.assertEqual(len(evs), 1)  # 不双派
+        self.assertIn("stalled_redispatch", evs[0].detail["note"])
+
+
+class TestInfraBackstop(_Base):  # Req: F205 断言14（F130 health tick 兜底平移）
+    """到点重排恰一次/各撤销面/awaiting_external 永不/落账 CAS/崩溃窗。"""
+
+    def setUp(self):
+        super().setUp()
+        self.q = []
+        self.health._requeue = self.q.append
+
+    def arm_grace(self, tid, deadline_ms=None, since_ms=1, **gate_kw):
+        gate_kw.setdefault("verify_infra_grace", {
+            "deadline_ms": self.clock.ms - 1
+            if deadline_ms is None else deadline_ms,
+            "since_ms": since_ms})
+        self.seed(tid, state="done", gate=GateState(**gate_kw))
+
+    def backstop_events(self, tid):
+        return [e for e in self.storage.events_for_task(tid)
+                if e.event == "verify_infra_backstop"]
+
+    def test_expired_grace_requeues_exactly_once(self):  # Req: F130①
+        self.arm_grace("ag-bs")
+        self.health.tick()
+        self.assertEqual(self.q, ["ag-bs"])  # 门队列收到
+        evs = self.backstop_events("ag-bs")
+        self.assertEqual(len(evs), 1)  # 审计行恰一条
+        self.assertEqual(evs[0].actor, "health")
+        t = self.storage.get_task("ag-bs")
+        self.assertIsNone(t.gate.verify_infra_grace)  # 计时已撤
+        self.assertIsNotNone(t.gate.verify_infra_backstop)  # 兜底已用标记
+        self.health.tick()  # 到点后重复 tick 不再重排（恰一次）
+        self.assertEqual(self.q, ["ag-bs"])
+        self.assertEqual(len(self.backstop_events("ag-bs")), 1)
+
+    def test_unexpired_grace_no_action(self):  # Req: F130①
+        self.arm_grace("ag-bs", deadline_ms=self.clock.ms + INFRA_GRACE_MS)
+        self.health.tick()
+        self.assertEqual(self.q, [])
+        self.assertEqual(self.backstop_events("ag-bs"), [])
+
+    def test_reverify_cancels_grace(self):  # Req: F130②
+        self.arm_grace("ag-rv", verify_infra_backstop=self.clock.ms)
+        self.assertEqual(self.tasksvc.reverify("ag-rv", DISPATCHER,
+                                               "dispatcher"),
+                         {"ok": True, "requeued": True})
+        t = self.storage.get_task("ag-rv")
+        self.assertIsNone(t.gate.verify_infra_grace)
+        self.assertIsNone(t.gate.verify_infra_backstop)  # 标记一并清
+        self.health.tick()  # 到点也不再自动重排
+        self.assertEqual(self.q, [])
+        self.assertEqual(self.backstop_events("ag-rv"), [])
+
+    def test_worker_activity_cancels_grace(self):  # Req: F130②
+        self.seed("ag-wa", state="done", last_seen_ms=self.clock.ms,
+                  gate=GateState(verify_infra_grace={
+                      "deadline_ms": self.clock.ms - 1,
+                      "since_ms": self.clock.ms - 60_000}))
+        self.health.tick()  # 宽限窗内 worker 心跳
+        self.assertIsNone(
+            self.storage.get_task("ag-wa").gate.verify_infra_grace)  # 撤销
+        self.assertEqual(self.q, [])
+
+    def test_backstop_marker_recheck_guard(self):  # Req: F130 R2（TOCTOU）
+        now = self.clock.ms
+        self.seed("ag-m")  # 无计时（窗内 reverify 已撤形态）
+        self.assertFalse(self.health._mark_infra_backstop("ag-m", now, 1))
+        self.assertIsNone(
+            self.storage.get_task("ag-m").gate.verify_infra_backstop)
+        self.seed("ag-m", state="done",  # 窗内已入门
+                  gate=GateState(in_gate=True, verify_infra_grace={
+                      "deadline_ms": now - 1, "since_ms": 1}))
+        self.assertFalse(self.health._mark_infra_backstop("ag-m", now, 1))
+        self.seed("ag-m", state="done",  # 回驻留态
+                  gate=GateState(verify_infra_grace={
+                      "deadline_ms": now - 1, "since_ms": 1}))
+        self.assertTrue(self.health._mark_infra_backstop("ag-m", now, 1))
+        t = self.storage.get_task("ag-m")
+        self.assertIsNone(t.gate.verify_infra_grace)
+        self.assertIsNotNone(t.gate.verify_infra_backstop)
+
+    def test_mark_backstop_grace_identity_guard(self):  # Req: F130 B册终闸 R1
+        """落账 CAS 带 grace 身份复核：快照判定后窗内门体装了新宽限
+        （reverify 重验再败的新周期）——陈旧快照不得抹新周期。"""
+        now = self.clock.ms
+        self.seed("ag-ri", state="done",
+                  gate=GateState(verify_infra_grace={
+                      "deadline_ms": now - 1, "since_ms": 1}))  # 快照判到点那份
+        self.seed("ag-ri", state="done",  # 窗内换装新周期宽限
+                  gate=GateState(verify_infra_grace={
+                      "deadline_ms": now + INFRA_GRACE_MS, "since_ms": 9}))
+        self.assertFalse(self.health._mark_infra_backstop("ag-ri", now, 1))
+        t = self.storage.get_task("ag-ri")
+        self.assertIsNotNone(t.gate.verify_infra_grace)  # 新周期不被抹
+        self.assertEqual(t.gate.verify_infra_grace["since_ms"], 9)
+        self.assertIsNone(t.gate.verify_infra_backstop)  # 免落标记免投队
+
+    def test_mark_backstop_heartbeat_face(self):  # Req: F130 R3（mark 漏心跳面）
+        now = self.clock.ms
+        self.seed("ag-m", state="done", last_seen_ms=now,
+                  gate=GateState(verify_infra_grace={
+                      "deadline_ms": now - 1, "since_ms": now - 60_000}))
+        self.assertFalse(
+            self.health._mark_infra_backstop("ag-m", now, now - 60_000))
+        self.assertIsNone(
+            self.storage.get_task("ag-m").gate.verify_infra_backstop)
+
+    def test_clear_grace_recheck_guard(self):  # Req: F130 R3（误伤新周期）
+        now = self.clock.ms
+        self.seed("ag-c", state="done",
+                  gate=GateState(verify_infra_grace={
+                      "deadline_ms": now - 1, "since_ms": 5}))
+        self.assertTrue(self.health._clear_infra_grace_if("ag-c", 5))
+        self.assertIsNone(
+            self.storage.get_task("ag-c").gate.verify_infra_grace)
+        self.seed("ag-c", state="done",  # 换新宽限
+                  gate=GateState(verify_infra_grace={
+                      "deadline_ms": now - 1, "since_ms": 9}))
+        self.assertFalse(self.health._clear_infra_grace_if("ag-c", 5))  # 陈旧不清
+        self.assertIsNotNone(
+            self.storage.get_task("ag-c").gate.verify_infra_grace)
+
+    def test_in_gate_parked_grace_untouched(self):  # Req: F130②（入门撤销归门面）
+        self.arm_grace("ag-ig", in_gate=True)
+        self.health.tick()
+        self.assertEqual(self.q, [])
+        self.assertIsNotNone(
+            self.storage.get_task("ag-ig").gate.verify_infra_grace)
+
+    def test_backstop_audit_failure_still_requeues(self):  # Req: F130 R3
+        self.arm_grace("ag-af")
+        orig = self.storage.append_event
+
+        def boom(ev):
+            if ev.event == "verify_infra_backstop":
+                raise OSError("disk full")
+            orig(ev)
+
+        self.storage.append_event = boom
+        try:
+            self.health.tick()  # 审计败（F54 尽力而为）不吞唯一一次投队
+        finally:
+            self.storage.append_event = orig
+        self.assertEqual(self.q, ["ag-af"])
+        self.assertIsNotNone(
+            self.storage.get_task("ag-af").gate.verify_infra_backstop)
+
+    def test_awaiting_external_never_triggers(self):  # Req: F130③
+        self.seed("ag-ae", state="done",
+                  delivery=DeliveryState(mode="external_branch",
+                                         status="awaiting_external"),
+                  gate=GateState(verify_infra_grace={
+                      "deadline_ms": self.clock.ms - 1, "since_ms": 1}))
+        self.health.tick()
+        self.health.tick()
+        self.assertEqual(self.q, [])
+        self.assertEqual(self.backstop_events("ag-ae"), [])
+        self.assertIsNotNone(
+            self.storage.get_task("ag-ae").gate.verify_infra_grace)  # 不动计时
+
+    def test_mark_crash_window_requeues_once_on_retry(self):  # Req: F130 崩溃恢复象限
+        """落账窗 kill（uow 原子回滚）：不投队零半状态，下轮重试恰一次。"""
+        self.arm_grace("ag-cw")
+        self.injector.arm("uow", "before")
+        try:
+            self.health.tick()  # kill 于 mark 落账事务窗
+        finally:
+            self.injector.disarm("uow")
+        self.assertEqual(self.q, [])  # 未投队
+        self.assertIsNotNone(
+            self.storage.get_task("ag-cw").gate.verify_infra_grace)  # 计时仍在
+        self.health.tick()  # 重启后下轮：重排恰一次
+        self.assertEqual(self.q, ["ag-cw"])
+        self.assertEqual(len(self.backstop_events("ag-cw")), 1)
+
+    def test_any_transition_revokes_grace_and_marker(self):  # Req: F130②域锚
+        # v3 矩阵内可达边（done→cancelled 非法——cancelled 取 dispatched 出边）
+        cases = (("done", "verify_failed"), ("done", "reopened"),
+                 ("done", "merged"), ("dispatched", "cancelled"),
+                 ("done", "blocked"), ("running", "dispatched"))
+        for frm, to in cases:
+            probe = domain.Task(
+                id="ag-t", state=frm,
+                gate=GateState(verify_infra_grace={"deadline_ms": 1,
+                                                   "since_ms": 1},
+                               verify_infra_backstop=1))
+            t2 = task_transition(
+                probe, to,
+                **({"infra_exhausted": True} if to == "blocked" else {}))
+            self.assertIsNone(t2.gate.verify_infra_grace, to)
+            self.assertIsNone(t2.gate.verify_infra_backstop, to)
+
+
+class TestInfraBackstopGate(gateport._Base):  # Req: F205 断言14门侧（F130）
+    """门侧：signal 首败装宽限/exhausted 终局 blocked/quality 零改动/
+    入门撤销计时/集成阶段同款。"""
+
+    def test_infra_fail_registers_grace(self):  # Req: F130①前置
+        self.runner.script = [(1, "red-base"), (-9, "Killed")]
+        tid = self.seed("ag-ig")
+        self.gate.accept_done(tid, gateport.WORKER, gateport.C)
+        self.assertEqual(self.gate.run(tid), "infra")
+        t = self.storage.get_task(tid)
+        self.assertEqual(t.state, "done")  # 驻留语义不变（F122 零回归）
+        self.assertEqual(t.fail_streak, 0)
+        g = t.gate.verify_infra_grace
+        self.assertEqual(g["deadline_ms"], self.clock.ms + 1_800_000)  # 缺省 1800s
+        self.assertLessEqual(g["since_ms"], self.clock.ms)
+        self.assertFalse(t.gate.in_gate)  # 门尾已清闩（驻留形态）
+
+    def test_integration_infra_registers_grace(self):  # Req: F130①（集成段同款）
+        self.runner.script = [(1, "b"), (0, "env-ok"), (-9, "int-sig")]
+        tid = self.seed("ag-ii")
+        self.set_anchor(tid)
+        self.gate.accept_done(tid, gateport.WORKER, gateport.C)
+        self.assertEqual(self.gate.run(tid), "infra")
+        self.assertIsNotNone(
+            self.storage.get_task(tid).gate.verify_infra_grace)
+
+    def test_backstop_exhausted_blocks(self):  # Req: F130④
+        # 探针结果缓存（F107 每任务一次）：run2 免探针，仅 env verify 一条
+        self.runner.script = [(1, "b"), (-9, "s"), (-9, "s2")]
+        tid = self.seed("ag-ex")
+        self.gate.accept_done(tid, gateport.WORKER, gateport.C)
+        self.gate.run(tid)  # 首败：驻留 done＋登记宽限
+        # health 兜底已出手（计时撤＋标记落）后的重排再败
+        with self.storage.uow():
+            t = self.storage.get_task(tid)
+            self.storage.upsert_task(dataclasses.replace(
+                t, gate=GateState(verify_infra_backstop=self.clock.ms)))
+        self.gate.run(tid)
+        t = self.storage.get_task(tid)
+        self.assertEqual(t.state, "blocked")
+        self.assertEqual(t.blocked_reason,
+                         "verify_infra_backstop_exhausted")
+        self.assertEqual(t.fail_streak, 0)  # 非质量败不计连败
+        self.assertTrue(any(kind == "notify" and "verify-infra" in text
+                            for kind, _, text in self.oc.injects))  # 升级触发
+        evs = self.events(tid)
+        self.assertEqual(evs.count("verify_infra_failed"), 2)
+        self.assertTrue(any("blocked" in self.text(m)
+                            for m in self.messages(gateport.DISPATCHER)))
+
+    def test_content_fail_no_grace_registered(self):  # Req: F130⑤
+        self.runner.script = [(1, "b"), (1, "boom")]
+        tid = self.seed("ag-cf")
+        self.gate.accept_done(tid, gateport.WORKER, gateport.C)
+        self.assertEqual(self.gate.run(tid), "verify_failed")
+        t = self.storage.get_task(tid)
+        self.assertEqual((t.state, t.fail_streak), ("verify_failed", 1))
+        self.assertIsNone(t.gate.verify_infra_grace)
+
+    def test_gate_entry_revokes_grace(self):  # Req: F130②（转 in_gate 撤计时）
+        self.runner.script = [(1, "b"), (124, "over")]  # overrun：不装新计时
+        tid = self.seed("ag-ge", gate=GateState(verify_infra_grace={
+            "deadline_ms": 1, "since_ms": 1}))
+        self.gate.run(tid)
+        t = self.storage.get_task(tid)
+        self.assertEqual(t.state, "done")  # 超顶驻留
+        self.assertIsNone(t.gate.verify_infra_grace)  # 入门即撤销
+        self.assertFalse(t.gate.in_gate)
+
+    def test_infra_park_race_cleared_marker_installs_grace(self):  # Req: F130 C册终闸
+        """竞态窗：预读见兜底标记在身、锁内已被 reverify 撤——按新周期
+        首败落回装计时（不留无计时驻留、不误终局 blocked）。"""
+        tid = self.seed("ag-rk", gate=GateState(verify_infra_backstop=1))
+        orig = self.storage.get_task
+        state = {"first": True}
+
+        def flip(tid2):
+            t = orig(tid2)
+            if tid2 == tid and t is not None and state["first"]:
+                state["first"] = False
+                return t  # 预读：标记在身（走 exhausted 分支）
+            return dataclasses.replace(  # 锁内重读：标记已被撤（新周期）
+                t, gate=GateState()) if t is not None else t
+
+        self.storage.get_task = flip
+        try:
+            self.assertFalse(self.gate._infra_park(tid, -9, None))
+        finally:
+            self.storage.get_task = orig
+        t = self.storage.get_task(tid)
+        self.assertEqual(t.state, "done")  # 非终局 blocked
+        self.assertIsNone(t.gate.verify_infra_backstop)
+        self.assertIsNotNone(t.gate.verify_infra_grace)  # 新周期已装计时
+
+
+class TestRedispatchGuards(_Base):  # Req: F205 断言13负路径（A册终闸 F-3 补锚）
+    """tasksvc 重派守卫真面：_stalled_running 七让位拒因（v2 ag-d1d8c1
+    口径）逐条 fail-closed＋拒绝零副作用；daemon 面归属与凭据作废；
+    无 worker_sid 僵态候选零写入（梯子无从布防）。"""
+
+    def stale_row(self, tid="ag-rg", **over):
+        over.setdefault("state", "running")
+        over.setdefault("worker_sid", WORKER)
+        over.setdefault("created_ms", 1)  # 超阈：epoch 注册＋last_seen None
+        over.setdefault("last_seen_ms", None)
+        return self.seed(tid, **over)
+
+    def alive_idle(self, **time_over):
+        tm = {"updated": 0, "idle": 1, "created": 0}
+        tm.update(time_over)
+        self.oc.sessions[WORKER] = {"time": tm}
+
+    def test_stalled_running_rejection_causes(self):  # Req: ag-d1d8c1
+        """七让位拒因逐条：ContractError 带因上行、行零副作用（状态不动
+        ＋零 dispatched 审计）。"""
+
+        def fresh():
+            with self.storage.uow():
+                t = self.storage.get_task("ag-rg")
+                self.storage.upsert_task(dataclasses.replace(
+                    t, last_seen_ms=self.clock.ms))
+
+        def no_worker():
+            with self.storage.uow():
+                t = self.storage.get_task("ag-rg")
+                self.storage.upsert_task(dataclasses.replace(
+                    t, worker_sid=None))
+
+        def open_children():
+            # 专用 worker sid：子任务不外溢到后续 subtest（同 storage 复用）
+            with self.storage.uow():
+                t = self.storage.get_task("ag-rg")
+                self.storage.upsert_task(dataclasses.replace(
+                    t, worker_sid="ses-wk2"))
+            self.oc.sessions["ses-wk2"] = {"time": {
+                "updated": 0, "idle": 1, "created": 0}}
+            self.seed("ag-child", state="running", dispatcher_sid="ses-wk2")
+
+        def oc_down():
+            orig = self.oc.session
+
+            def boom(sid):
+                raise RuntimeError("oc unreachable")
+            self.oc.session = boom
+            self.addCleanup(setattr, self.oc, "session", orig)
+
+        def session_dead():
+            self.oc.sessions[WORKER] = None
+
+        def busy():
+            self.alive_idle(updated=9)
+
+        def session_young():
+            self.alive_idle(created=self.clock.ms)  # 出生晚于行基线
+
+        cases = [("fresh", fresh), ("no_worker", no_worker),
+                 ("open_children", open_children), ("oc_down", oc_down),
+                 ("session_dead", session_dead), ("busy", busy),
+                 ("session_young", session_young)]
+        oc_orig = self.oc.session
+        for cause, apply_case in cases:
+            with self.subTest(cause=cause):
+                self.stale_row()
+                self.alive_idle()
+                apply_case()
+                try:
+                    with self.assertRaises(ContractError) as cm:
+                        self.tasksvc.redispatch_stalled("ag-rg")
+                    self.assertIn(cause, cm.exception.message)
+                    t = self.storage.get_task("ag-rg")
+                    self.assertEqual(t.state, "running")  # 拒绝零副作用
+                    self.assertEqual(self.events("ag-rg", "dispatched"), [])
+                finally:
+                    self.oc.session = oc_orig  # oc_down 桩不外溢后续 subtest
+
+    def test_daemon_face_preserves_owner_and_revokes_old_credential(self):
+        """Req: F160 daemon 面：归属与审计 actor 保持行内 dispatcher（不改
+        ownership、不伪称 worker）；废旧牌签新牌；note 带 stalled 证据字段。"""
+        self.oc.create = (lambda env, boot, title=None, model=None:
+                          "ses-w2")
+        self.stale_row("ag-df", last_seen_ms=self.clock.ms - 25 * MIN)
+        with self.storage.uow():  # 旧牌在册（重派须作废）
+            self.storage.put_credential(Credential(
+                sid=WORKER, token="tok-old", task_id="ag-df",
+                created_ms=self.clock.ms))
+        self.tasksvc.redispatch_stalled("ag-df")
+        t = self.storage.get_task("ag-df")
+        self.assertEqual(t.state, "dispatched")
+        self.assertEqual(t.dispatcher_sid, DISPATCHER)  # ownership 不动
+        self.assertEqual(t.worker_sid, "ses-w2")  # 新 worker 接管
+        self.assertIsNone(self.storage.get_credential(WORKER))  # 旧牌废
+        self.assertIsNotNone(self.storage.get_credential("ses-w2"))
+        evs = [e for e in self.storage.events_for_task("ag-df")
+               if e.event == "dispatched"]
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0].actor, DISPATCHER)  # 行内 dispatcher 记账
+        self.assertIn("stalled_redispatch", evs[0].detail["note"])
+        self.assertIn("last_seen_age_s=", evs[0].detail["note"])  # 证据尾缀
+
+    def test_workerless_task_zero_writes(self):  # Req: F205 负路径象限
+        """无 worker_sid 的僵态候选：拍人照常（v2 口径），自检注入与梯子
+        布防零触碰——重派面零写入。"""
+        self.seed("ag-nw", state="running", worker_sid=None, created_ms=1)
+        self.health.tick()
+        self.assertTrue(any(k == "escalate" and "失控[stalled]" in b
+                            for k, b in self.bodies(DISPATCHER)))  # 拍人照常
+        # 自检注入（worker 定向直注）零触碰——notify 通道的拍人照常不算
+        self.assertEqual([e for e in self.oc.injects if len(e) == 2], [])
+        self.assertEqual(self.health._nudged, {})  # 无从布防
+        self.assertEqual(self.events("ag-nw", "auto_redispatch"), [])
+        self.assertEqual(self.events("ag-nw", "dispatched"), [])
+
+
+class TestInfraGraceConfig(unittest.TestCase):  # Req: F130⑥
+    """AGORA_VERIFY_INFRA_GRACE：缺省/env 覆盖/坏值 fail-fast＋装配注入。"""
+
+    def test_default_and_valid(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(verify_infra_grace_from_env(), 1800.0)
+        with mock.patch.dict(
+                os.environ, {"AGORA_VERIFY_INFRA_GRACE": "90"}, clear=True):
+            self.assertEqual(verify_infra_grace_from_env(), 90.0)
+
+    def test_invalid_fail_fast(self):
+        for raw in ("", "abc", "0", "-1", "nan", "inf"):
+            with self.subTest(raw=raw), \
+                 mock.patch.dict(
+                     os.environ, {"AGORA_VERIFY_INFRA_GRACE": raw},
+                     clear=True):
+                with self.assertRaises(ValueError) as cm:
+                    verify_infra_grace_from_env()
+                self.assertIn("AGORA_VERIFY_INFRA_GRACE", str(cm.exception))
+
+    def test_v3stack_wires_infra_grace(self):
+        home = harness.TempAgoraHome()
+        self.addCleanup(home.cleanup)
+        stack = compose.V3Stack(home.path, oc=OcStub(), gitx=PubGitxStub(),
+                                verify_infra_grace=90.0)
+        self.assertEqual(stack.gate._infra_grace_ms, 90_000)
+        self.assertEqual(stack.health._infra_grace_ms, 90_000)
+        # 门队列晚绑（bound method 逐访问新对象，比底层函数与宿主）
+        self.assertIs(stack.health._requeue.__func__, stack.enqueue.__func__)
+        self.assertIs(stack.health._requeue.__self__, stack)
 
 
 if __name__ == "__main__":

@@ -122,6 +122,10 @@ class GateState:
     review_cache: dict | None = None  # {cmd, commit, ok, ran_at_ms, ...}（F114）
     review_fail_streak: int = 0
     gate_resource: dict | None = None  # 瞬态投影（F116）：不落库，重启重排重建
+    # Req: F130 verify_infra 驻留宽限（v2 任务行平移面）：signal 首败驻留
+    # done 后装计时 {deadline_ms, since_ms}；兜底标记＝已自动重排的 ms 时点
+    verify_infra_grace: dict | None = None
+    verify_infra_backstop: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -170,6 +174,7 @@ class Task:
     delivery: DeliveryState | None = None
     gate: GateState = dataclasses.field(default_factory=GateState)
     probe: BaseProbe | None = None
+    blocked_reason: str | None = None  # blocked 归因（Req: F130 exhausted 终局）
     # 未知旧字段只读审计位：域逻辑不读（§3；迁移器写入）
     legacy_extra_json: str = "{}"
 
@@ -327,20 +332,30 @@ def dispatch_secret_key(task_id: str, token: str) -> str:
 
 
 def task_transition(task: Task, to: str, *, delivery_failure: bool = False,
+                    infra_exhausted: bool = False,
                     now_ms: int | None = None) -> Task:
     """矩阵内迁移→新 Task（updated_ms 推进；dispatched 清 fail_streak）。
 
-    done→blocked 是交付失败专用边（Req: F98，delivery 终局非质量败）——必须
-    显式 delivery_failure=True，普通调用与矩阵外迁移同罪拒绝。
+    done→blocked 是两条显式专用边（Req: F98 交付失败 delivery_failure；
+    Req: F130 宽限兜底耗尽 infra_exhausted）——普通调用与矩阵外迁移同罪
+    拒绝。任何迁移都整体撤销 F130 宽限计时/兜底标记（v2 State.transition
+    统一 pop 口径）：dispatch/cancel/merged/verify_failed/reopened/blocked
+    都不是「dispatcher 失效零动作」驻留态。
     """
     legal = TASK_LEGAL.get(task.state, frozenset())
     if (to not in legal
-            or (task.state == "done" and to == "blocked" and not delivery_failure)
-            or (delivery_failure and (task.state, to) != ("done", "blocked"))):
+            or (task.state == "done" and to == "blocked"
+                and not (delivery_failure or infra_exhausted))
+            or ((delivery_failure or infra_exhausted)
+                and (task.state, to) != ("done", "blocked"))):
         raise InvalidTransition(task.id, task.state, to, legal)
     fields: dict = {"state": to, "updated_ms": _now(now_ms)}
     if to == "dispatched":
         fields["fail_streak"] = 0  # 对同任务再 dispatch 清零连败（v2 语义）
+    if (task.gate.verify_infra_grace is not None
+            or task.gate.verify_infra_backstop is not None):
+        fields["gate"] = dataclasses.replace(
+            task.gate, verify_infra_grace=None, verify_infra_backstop=None)
     return dataclasses.replace(task, **fields)
 
 
@@ -425,9 +440,11 @@ class DeliveryPolicy:
                        "escalate", "timer", "approval", "milestone",
                        "cancel", "credential"})  # credential=reinject 兜底
     # （v2 recover 同 kind；决策缺省 WAKE——dispatch 面不入 ValueError）
-    # 六类 quiet escalate：通知通道＋邮件例外（health.escalate 口径平移）
+    # 七类 quiet escalate：通知通道＋邮件例外（health.escalate 口径平移；
+    # Req: F160 zombie＝梯子到顶，v2 同走通知通道唤醒＋邮件）
     QUIET_ESCALATES = frozenset({"stalled", "env-gone", "verify-dead",
-                                 "verify-infra", "external-stale", "unpublished"})
+                                 "verify-infra", "external-stale",
+                                 "unpublished", "zombie"})
     ESCALATES = QUIET_ESCALATES | frozenset(
         {"quality", "gatefiles", "reinject-fail", "dispatcher-dead"})
     # 终态邮件集（F63）；60s 窗只吞 merged→closed 门尾相邻对

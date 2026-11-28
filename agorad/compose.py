@@ -515,6 +515,7 @@ class V3Stack:
                  verify_timeout=300, verify_ceiling=None, quick_max_files=3,
                  quick_max_lines=30, lock_wait_s=300.0, enforce=True,
                  backend="sqlite", verify_hygiene=None,
+                 verify_infra_grace=1800.0,
                  dsh=None, pi=None):  # Req: F184/F191 适配器（缺省真装；测试可注桩）
         self.home = str(home)
         self.oc, self.gitx, self.runner = oc, gitx, runner
@@ -536,6 +537,8 @@ class V3Stack:
             def _emailer(tid, body):
                 return send_email(self.home, repo, tid, body)
             emailer = _emailer
+        # Req: F130 宽限窗（秒入参换 ms，门体与 health 同值单源）
+        self._infra_grace_ms = int(verify_infra_grace * 1000)
         # Req: F184/F191 harness 分流面：dispatch（tasksvc create）/health
         # （session/alive）/messaging（inject×3）经本面按 harness/sid 路由；
         # self.oc 保持原生 oc（doctor models/oc_version 面照旧）。
@@ -570,12 +573,15 @@ class V3Stack:
             verify_profiles=self.verify_profiles,
             quick_max_files=quick_max_files, quick_max_lines=quick_max_lines,
             lock_wait_s=lock_wait_s, timers=self.timers,  # Req: F145 终态钩
+            infra_grace_ms=self._infra_grace_ms,  # Req: F130 宽限兜底
             roster_path=str(pathlib.Path(home) / ".agora" / "ignore.roster"))
         self.recover = Recover(repo, face, gitx, self.auth, self.messaging,
                                home=self.home, clock=self.clock)
         self.health = HealthService(repo, face, self.messaging, clock=self.clock,
                                     tasks=self.tasks, emailer=emailer,
-                                    gitx=gitx, recover=self.recover)
+                                    gitx=gitx, recover=self.recover,
+                                    infra_grace_ms=self._infra_grace_ms,
+                                    requeue=self.enqueue)  # Req: F130 门队列晚绑投递缝
         self.peer = PeerBoard(repo, self.home, clock=self.clock,
                               lock=self.write_lock)
         self._enforce = bool(enforce)
