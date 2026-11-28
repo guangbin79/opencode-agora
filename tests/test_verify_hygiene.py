@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from agorad.core.verify_hygiene import find_verify_hygiene_issues
+from agorad.verify_hygiene import find_verify_hygiene_issues  # Req: F212 搬家改址（断言语义不变）
 
 
 class VerifyHygieneTest(unittest.TestCase):

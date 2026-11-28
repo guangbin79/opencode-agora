@@ -246,6 +246,7 @@ class OcStub:
         self.created, self.injects = [], []
         self.fail = False
         self.dead = set()
+        self.busy = set()  # Req: F212 (F28) busy 探测面（回合进行中）
 
     def create(self, env, boot, title=None, model=None):
         if self.fail:
@@ -270,6 +271,8 @@ class OcStub:
     def session(self, sid):
         if sid in self.dead:
             return None
+        if sid in self.busy:  # Req: F212 (F28) 回合进行中（updated>idle）
+            return {"time": {"updated": 2, "idle": 1}}
         return {"time": {"updated": 0, "idle": 0}}
 
     def alive(self, sid):
@@ -973,6 +976,20 @@ class TestNoopAutoArchive(_Base):  # Req: F174 no-op 申报自动归档（v3 同
         # 本体不经投递面（唤醒由 cancel result 接管）
         self.assertEqual(len([i for i in self.oc.injects
                                if f"task {tid} question from" in i[2]]), 1)
+
+    def test_noop_busy_worker_still_archives(self):  # Req: F174×F28 交互锚
+        """worker 申报时定义上 busy（回合进行中 updated>idle）——自动归档走
+        v2 httpd 同款程序化 seam（两闸语义均不适用），忙碌闸不得误拒归档。"""
+        tid = self.mk()
+        wsid, wtok = self.to_running(tid)
+        self.gitx.contained.add((C, BRANCH))  # 目标支已含 env HEAD＝零提交
+        self.oc.busy.add(wsid)  # 回合进行中（F28 探测面）
+        s, b = self.call("v3/message_post", {"task": tid, "kind": "question",
+                                             "body": "no-op: 上游已修"},
+                         wtok)
+        self.assertEqual((s, b.get("auto_cancelled"), b.get("reason")),
+                         (200, True, "noop_confirmed"))
+        self.assertEqual(self.stack.storage.get_task(tid).state, "cancelled")
 
     def test_noop_with_commit_not_auto(self):  # Req: F174
         tid = self.mk()

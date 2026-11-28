@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import agorad.core.verify_hygiene as vh
+import agorad.verify_hygiene as vh  # Req: F212 搬家改址（断言语义不变）
 from agorad.access.pages import write_task_page
 from agorad.access.store import Store
 from agorad.core.auth import Auth
@@ -21,7 +21,7 @@ from agorad.core.gate import _subprocess_runner, _with_shell_exports
 from agorad.core.msg import Router
 from agorad.core.state import State
 from agorad.core.task import Rejected, TaskService
-from agorad.core.verify_hygiene import find_verify_hygiene_issues
+from agorad.verify_hygiene import find_verify_hygiene_issues  # Req: F212 搬家改址
 from tests.test_core_task import FakeGitx, FakeOc
 
 

@@ -92,6 +92,9 @@ class TestLayering(unittest.TestCase):
     def test_v3_mail_layer(self):  # Req: F207——邮件面 v3 新家仅 stdlib＋domain（send_email 外呼＋F171 人话渲染纯函数；禁 import agorad.core——v2 删除后邮件功能不静默消失，分层守卫锁死）
         assert_only("agorad/mail.py", may_import=["agorad.domain"])
 
+    def test_v3_verify_hygiene_layer(self):  # Req: F212——F99/F123 检查器 v3 新家仅 stdlib（禁 import agorad.core——F214 删 agorad/core/ 前 v3 栈先搬家断链，分层守卫锁死）
+        assert_only("agorad/verify_hygiene.py")
+
     def test_v3_tasksvc_layer(self):  # Req: F135——task 服务仅 stdlib＋domain＋contracts（仓库/gitx/oc/Notifier 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/tasksvc.py",
                     may_import=["agorad.domain", "agorad.contracts"])
@@ -142,7 +145,8 @@ class TestLayering(unittest.TestCase):
                                 "agorad.healthsvc", "agorad.gateverify",
                                 "agorad.gatedelivery", "agorad.timersvc",
                                 "agorad.approvalsvc", "agorad.gitstore",
-                                "agorad.core", "agorad.mail"])
+                                "agorad.core", "agorad.mail",
+                                "agorad.verify_hygiene"])  # Req: F212 搬家新家入册
 
     def test_v3_serverv3_layer(self):  # Req: F142——v3 传输层仅 contracts/adapter/domain＋application 服务（不 import storage/access——存储经 V3Stack 注入；board/doctor/消息形状经 adapter 翻译）；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖
         assert_only("agorad/serverv3.py",

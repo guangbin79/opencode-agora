@@ -1336,6 +1336,15 @@ class GateVerifyService:
                         body=text,
                         dedup_key=f"transition:{tid}:{state}:"
                                   f"{task.updated_ms}")[0])
+            if self._msg is not None and task.worker_sid:
+                # Req: F212 (F200) legacy 行 merged 窗 worker milestone（v2
+                # _succeed/_post 双通道镜像——交付面 _finish_delivered 已有、
+                # 基类收口行原缺口本单补齐；同事务原子）
+                msgs.append(self._msg.record(
+                    ts_ms=now, from_sid="gate", to_sid=task.worker_sid,
+                    task_id=tid, kind="milestone",
+                    body=f"merged @{(task.commit or '')[:7]}"
+                         "——环境已回收")[0])
         for m in msgs:
             self._msg.dispatch(m.id)
         self._revoke(tid, task)

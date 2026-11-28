@@ -47,7 +47,7 @@ from agorad.approvalsvc import ApprovalService  # Req: F210
 from agorad.authsvc import ROOT_SID, AuthService
 from agorad.contracts import ContractError
 from agorad.core.peer import TAGS as _PEER_TAGS, claim_path, parse_tag  # Req: F173
-from agorad.core.verify_hygiene import find_verify_hygiene_issues  # Req: F175（core 纯函数复用勿复制；serverv3 传输层禁 core import，经 V3Stack 属性注入）
+from agorad.verify_hygiene import find_verify_hygiene_issues  # Req: F212 搬家（F214 删除前置——v2 core 旧家纯函数复用勿复制；serverv3 传输层禁 core import，经 V3Stack 属性注入）
 from agorad.cutover import MessageFileExporter
 from agorad.domain import Event, epoch_ms, epoch_seconds
 from agorad.gatedelivery import GateDeliveryService

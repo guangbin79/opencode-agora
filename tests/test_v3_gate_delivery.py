@@ -1078,6 +1078,27 @@ class TestCrashRecovery(_Base):  # 断言11
         self.assertEqual(self.runner.calls, [])
         self.assertIn("delivery_failed_recovery", self.events(tid))
 
+    def test_legacy_landed_milestone_to_worker_and_result_to_dispatcher(self):
+        """Req: F212 (F200) legacy 行崩溃残留收口双通道：v2 test_closed_
+        splits_milestone A 类锚——milestone（人读）归 worker、result（机器读）
+        归 dispatcher 各就各位（基类 _land 原只发 result，本单补齐）。"""
+        tid = self.seed("ag-lm1", delivery="none")  # legacy 无投影行
+        self.gitx.contained.add((C, BRANCH))  # 权威已含交付（崩溃残留形态）
+        self.put_credential(tid)
+        self.assertEqual(self.gate.run(tid), "merged")
+        self.assertEqual(self.storage.get_task(tid).state, "closed")
+        routed = sorted((m.to_sid, m.kind)
+                        for m in self.storage.messages_all())
+        self.assertEqual(routed, [(DISPATCHER, "result"), (DISPATCHER, "result"),
+                                  (DISPATCHER, "result"),  # 首拍＝F54 门启动
+                                  (WORKER, "milestone"), (WORKER, "milestone")])
+        milestone = [self.text(m) for m in self.messages(WORKER)
+                     if m.kind == "milestone"][-1]
+        self.assertIn("merged @", milestone)  # 收官拍（v2 _succeed 同文）
+        n_msgs = len(self.storage.messages_all())
+        self.assertEqual(self.gate.run(tid), "skip")  # 重排恰一次零重复通知
+        self.assertEqual(len(self.storage.messages_all()), n_msgs)
+
     def test_pending_done_landed_finishes_with_local_probe_only(self):
         tid = self.seed("ag-w3",
                         delivery_extra=dict(status="pending", attempt=2,

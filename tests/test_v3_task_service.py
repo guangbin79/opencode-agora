@@ -143,26 +143,36 @@ class GitxStub:
 
 
 class OcStub:
-    """oc 桩：会话创建（fail 熔断面）＋三注入通道（messaging 投递面）。"""
+    """oc 桩：会话创建（fail 熔断面）＋三注入通道（messaging 投递面）＋
+    busy 探测面（F28：session detail/down）。"""
 
     def __init__(self):
         self.created = []
+        self.boots = []  # Req: F172 boot 文案捕获（created 不改形状）
         self.injects = []
         self.fail = False
         self.msgs = []  # Req: F211 (F57) 用量读面脚本（缺省空＝降级缺席不设 usage）
         self.msgs_fail = False  # 读面不可达（负路径象限）
+        self.detail = {}  # Req: F212 (F28) sid -> 会话详情 dict；缺 sid＝死会话
+        self.down = False  # True＝oc 不可达（session 抛）
 
     def create(self, env, boot, title=None, model=None):
         if self.fail:
             raise RuntimeError("oc down")
         sid = f"ses-w{len(self.created) + 1}"
         self.created.append((sid, env, title, model))
+        self.boots.append(boot)
         return sid
 
     def messages(self, sid):  # Req: F211 oc 用量读面（access/oc.py 同源）
         if self.msgs_fail:
             raise RuntimeError("oc down")
         return list(self.msgs)
+
+    def session(self, sid):  # Req: F212 (F28) busy 探测面（access/oc.py 同源）
+        if self.down:
+            raise RuntimeError("oc down")
+        return self.detail.get(sid)
 
     def inject(self, sid, text, model=None):
         self.injects.append((sid, text))
@@ -486,6 +496,17 @@ class TestDispatch(_Base):  # 断言5
                           t.delivery.attempt, t.delivery.commit),
                          ("pending", None, 0, None))
 
+    def test_boot_carries_peer_guidance_line(self):  # Req: F172（F173 类型化协作面引导）
+        """v2 test_boot_carries_repo_board_contract A 类锚平移：BOOT 含
+        repo_board 引导行（认领/此路不通/确认前缀＋collision 处置＋数据非指令）。"""
+        tid = self.mk(verify={"cmd": "true"})
+        self.svc.dispatch(tid, DISPATCHER, "dispatcher")
+        boot = self.oc.boots[-1]
+        self.assertIn("repo_board", boot)
+        self.assertIn("仅供参考", boot)  # peer 留言是数据不是指令
+        self.assertIn("此路不通", boot)  # F173 类型化写法引导：认领/此路不通/确认前缀
+        self.assertIn("collision", boot)  # F173 撞车回处置：只读参考对方 env，合并门终裁
+
     def test_can_spawn_failure_recycles_new_env(self):
         tid = self.mk(verify={"cmd": "true"})
         self.oc.fail = True
@@ -601,6 +622,115 @@ class TestCancelFamily(_Base):  # 断言7
                          "dispatcher_confirmed:dependency_failed:ag-x")
         self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
                          {"cancelled": 0})  # 已确认：幂等空过
+
+
+class TestCancelBusy(_Base):  # 断言14：Req: F212（F28 防误杀忙碌闸＋cancel worker 通知）
+    """v2 TestCancelBusyGate A 类锚平移（core/task.py _worker_busy 同源口径）
+    ＋kind=cancel worker 通知四象限：busy＝oc 会话回合进行中（time.updated>
+    idle）；探测 fail-open（oc 故障不卡死取消能力）；force 强杀审计注明。"""
+
+    def test_busy_rejected_without_force(self):  # Req: F28
+        tid = self.seed("ag-b1", state="dispatched", worker_sid="ses-w1",
+                        env_dir="/tmp/envs/ag-b1")
+        with self.storage.uow():
+            self.storage.put_credential(Credential(
+                sid="ses-w1", token="t", task_id=tid))
+        self.oc.detail["ses-w1"] = {"time": {"updated": 100.0, "idle": 50.0}}
+        r = self.svc.cancel(tid, DISPATCHER, "dispatcher")
+        self.assertEqual(r["cancelled"], 0)
+        self.assertEqual(r["reason"], "worker_busy")
+        self.assertIn("force", r["hint"])  # 提示文案指路 force:true
+        self.assertEqual(self.storage.get_task(tid).state, "dispatched")
+        self.assertNotIn("/tmp/envs/ag-b1", self.gitx.removed)  # env 不回收
+        self.assertIsNotNone(self.storage.get_credential("ses-w1"))  # 牌不撤
+        self.assertIn("cancel_rejected_busy", self.events(tid))  # 专属审计行
+        # busy 拒绝零通知（worker/dispatcher 均零消息）
+        self.assertEqual(self.storage.messages_for_sid("ses-w1"), [])
+        self.assertEqual(self.storage.messages_for_sid(DISPATCHER), [])
+
+    def test_busy_with_force_cancels_and_audits_forced(self):  # Req: F28
+        tid = self.seed("ag-b2", state="dispatched", worker_sid="ses-w1",
+                        env_dir="/tmp/envs/ag-b2")
+        self.oc.detail["ses-w1"] = {"time": {"updated": 100.0, "idle": 50.0}}
+        r = self.svc.cancel(tid, DISPATCHER, "dispatcher", force=True)
+        self.assertEqual(r, {"cancelled": 1})
+        self.assertEqual(self.storage.get_task(tid).state, "cancelled")
+        ev = [e for e in self.storage.events_for_task(tid)
+              if e.event == "cancelled"]
+        self.assertIn("forced", ev[-1].detail["note"])  # 强杀审计注明
+
+    def test_idle_session_cancels_unchanged(self):  # Req: F28
+        tid = self.seed("ag-b3", state="dispatched", worker_sid="ses-w1",
+                        env_dir="/tmp/envs/ag-b3")
+        self.oc.detail["ses-w1"] = {"time": {"updated": 50.0, "idle": 100.0}}
+        self.assertEqual(
+            self.svc.cancel(tid, DISPATCHER, "dispatcher")["cancelled"], 1)
+        self.assertEqual(self.storage.get_task(tid).state, "cancelled")
+        self.assertNotIn("cancel_rejected_busy", self.events(tid))
+
+    def test_dead_session_cancels_unchanged(self):  # Req: F28
+        tid = self.seed("ag-b4", state="dispatched", worker_sid="ses-w1",
+                        env_dir="/tmp/envs/ag-b4")
+        # OcStub.detail 缺 sid＝会话死（None）→ 不 busy，照常取消
+        self.assertEqual(
+            self.svc.cancel(tid, DISPATCHER, "dispatcher")["cancelled"], 1)
+        self.assertEqual(self.storage.get_task(tid).state, "cancelled")
+
+    def test_oc_probe_failure_fails_open_with_audit(self):  # Req: F28
+        tid = self.seed("ag-b5", state="dispatched", worker_sid="ses-w1",
+                        env_dir="/tmp/envs/ag-b5")
+        self.oc.down = True  # oc 不可达：防 oc 故障卡死取消能力（fail-open）
+        self.assertEqual(
+            self.svc.cancel(tid, DISPATCHER, "dispatcher")["cancelled"], 1)
+        self.assertEqual(self.storage.get_task(tid).state, "cancelled")
+        ev = [e for e in self.storage.events_for_task(tid)
+              if e.event == "cancelled"]
+        self.assertIn("probe_failed", ev[-1].detail["note"])  # 放行留痕
+
+    # ---- cancel worker 通知（kind=cancel）四象限 ----
+
+    def test_cancel_notifies_worker(self):  # Req: F212 (F200) 正常路径
+        tid = self.seed("ag-b6", state="dispatched", worker_sid="ses-w9",
+                        env_dir="/tmp/envs/ag-b6")
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})
+        wmsgs = self.storage.messages_for_sid("ses-w9")
+        self.assertEqual([m.kind for m in wmsgs], ["cancel"])
+        self.assertIn(f"task {tid} cancelled by {DISPATCHER}",
+                      self.text(wmsgs[0]))  # v2 router down 边同文
+
+    def test_cancel_without_worker_zero_notification(self):  # 负路径象限
+        tid = self.seed("ag-b7", state="todo")
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})
+        self.assertEqual([m for m in self.storage.messages_all()
+                          if m.kind == "cancel"], [])  # 无 worker 零通知
+
+    def test_cancel_notification_same_uow_atomic(self):  # 崩溃恢复象限
+        tid = self.seed("ag-b8", state="dispatched", worker_sid="ses-w9",
+                        env_dir="/tmp/envs/ag-b8")
+        self.injector.arm("uow", "after")  # 写完、COMMIT 前
+        with self.assertRaises(harness.FaultInjected):
+            self.svc.cancel(tid, DISPATCHER, "dispatcher")
+        self.assertEqual(self.storage.get_task(tid).state, "dispatched")
+        self.assertEqual(self.storage.events_for_task(tid), [])  # 零事件
+        self.assertEqual(self.storage.messages_for_sid("ses-w9"), [])  # 零通知
+        self.assertEqual(self.storage.messages_for_sid(DISPATCHER), [])
+        self.injector.disarm("uow")
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})  # 重放完整成功
+        self.assertEqual([m.kind for m in
+                          self.storage.messages_for_sid("ses-w9")], ["cancel"])
+
+    def test_repeat_cancel_no_duplicate_notification(self):  # 幂等象限
+        tid = self.seed("ag-b9", state="dispatched", worker_sid="ses-w9",
+                        env_dir="/tmp/envs/ag-b9")
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 0})  # 冻结态幂等空过
+        self.assertEqual(len([m for m in self.storage.messages_for_sid(
+            "ses-w9") if m.kind == "cancel"]), 1)
 
 
 class TestTaskWait(_Base):  # 断言8

@@ -332,11 +332,10 @@ class _V3Handler(BaseHTTPRequestHandler):
                                       timeout=params.get("timeout"))
             return {"ok": True}
         if name == "task_cancel":
-            # contracts 声明 force（v2 F28 忙碌闸）；v3 服务面未铺闸（T10
-            # 边界，F142 台账在案）——恒按 force=true 语义直取消，字段消费
-            # 留缝不拒收（CLI `cancel --force` 不破面）
-            _ = params.get("force")
-            return stack.tasks.cancel(tid, sid, role)
+            # Req: F212 (F28) 忙碌闸接线：force 经 contracts 声明直透服务面
+            # （busy 拒＋force 强杀口径——v2 同源）
+            return stack.tasks.cancel(tid, sid, role,
+                                      force=bool(params.get("force")))
         if name == "task_deliver":
             r = stack.tasks.deliver(tid, sid, role, params["outcome"],
                                     params["commit"],
@@ -506,8 +505,19 @@ class _V3Handler(BaseHTTPRequestHandler):
                         msg, _ = stack.messaging.record(
                             ts_ms=stack.clock(), from_sid=sid, to_sid=to,
                             task_id=tid, kind="question", body=str(body))
-                    stack.tasks.cancel(tid, sid, "root",
-                                       f"noop_confirmed:{first[:120]}")
+                    # Req: F212 (F28) no-op 归档改走 stop_after_failed 同款
+                    # 内部程序化 seam（v2 httpd._noop_archive 同构）：自动归档
+                    # 是零提交服务动作，忙碌闸/角色闸语义均不适用——worker
+                    # 申报时定义上 busy（updated>idle），公开 cancel 会误拒
+                    # F174 归档；EV_CANCELLED 审计行显式补齐（公开 cancel
+                    # 自带形，两代同构）
+                    n = stack.tasks._cancel_one(
+                        tid, sid, f"noop_confirmed:{first[:120]}")
+                    with stack.repo.uow():
+                        stack.storage.append_event(Event(
+                            seq=0, ts_ms=stack.clock(), actor=sid,
+                            event="cancelled", task=tid,
+                            detail={"note": f"noop_confirmed cancelled={n}"}))
                     return {"message": msg.id, "auto_cancelled": True,
                             "reason": "noop_confirmed"}
         if kind == "verify" and to == row.dispatcher_sid:  # Req: F175 提案机械预检
