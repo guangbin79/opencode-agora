@@ -1,0 +1,43 @@
+{
+  "piBin": "pi",
+  "cwd": "/work/task-env",
+  "agentDir": "/work/pi-home/agent",
+  "model": "glm-gptload/glm-5.3",
+  "extensions": [
+    "/work/repo/pi-shim/agora-pi-shim.ts"
+  ],
+  "sessionId": "01a22251-8427-74fb-bac4-cbfccb744800",
+  "prompts": 1,
+  "settledEvents": 1,
+  "calls": [
+    {
+      "tool": "codemode",
+      "toolCallId": "call_656c5f81325546349328c539",
+      "parentToolCallId": null,
+      "argsHasToken": false
+    },
+    {
+      "tool": "mcp__agora__check_mail",
+      "toolCallId": "call_656c5f81325546349328c539/1",
+      "parentToolCallId": "call_656c5f81325546349328c539",
+      "argsHasToken": false
+    }
+  ],
+  "results": [
+    {
+      "tool": "mcp__agora__check_mail",
+      "toolCallId": "call_656c5f81325546349328c539/1",
+      "isError": false,
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"check_mail\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}]}}"
+    },
+    {
+      "tool": "codemode",
+      "toolCallId": "call_656c5f81325546349328c539",
+      "isError": false,
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"{\\n  \\\"content\\\": [\\n    {\\n      \\\"type\\\": \\\"text\\\",\\n      \\\"text\\\": \\\"{\\\\\\\"ok\\\\\\\": true, \\\\\\\"tool\\\\\\\": \\\\\\\"check_mail\\\\\\\"}\\\"\\n    }\\n  ]\\n}\"}],\"details\":{\"calls\":[{\"id\":\"call_656c5f81325546349328c539/1\",\"name\":\"mcp__agora__check_mail\",\"args\":\"{}\",\"status\":\"ok\",\"durationMs\":49.16307300000017}]}}"
+    }
+  ],
+  "uiRequests": [],
+  "exitCode": null,
+  "stderrTail": "[agora-pi] tool=codemode sid=01a22251-8427-74fb-bac4-cbfccb744800 cred=miss pull=- enforce=false\n[agora-pi] tool=mcp__agora__check_mail sid=01a22251-8427-74fb-bac4-cbfccb744800 cred=cache pull=ok enforce=false\n"
+}

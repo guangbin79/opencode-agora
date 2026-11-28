@@ -1,0 +1,31 @@
+{
+  "piBin": "pi",
+  "cwd": "/work/task-env",
+  "agentDir": "/work/pi-home/agent",
+  "model": "glm-gptload/glm-5.3",
+  "extensions": [
+    "/work/repo/pi-shim/agora-pi-shim.ts"
+  ],
+  "sessionId": "01a22251-5420-72ad-a06a-831966ad4c66",
+  "prompts": 1,
+  "settledEvents": 1,
+  "calls": [
+    {
+      "tool": "write",
+      "toolCallId": "call_5a0f4ea43dda400791720f05",
+      "parentToolCallId": null,
+      "argsHasToken": false
+    }
+  ],
+  "results": [
+    {
+      "tool": "write",
+      "toolCallId": "call_5a0f4ea43dda400791720f05",
+      "isError": true,
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"被拦：写入目标 /work/foreign-repo/evil.txt 在任务 env /work/task-env 外——请在副本内编辑。\"}],\"details\":{}}"
+    }
+  ],
+  "uiRequests": [],
+  "exitCode": null,
+  "stderrTail": "[agora-pi] tool=write sid=01a22251-5420-72ad-a06a-831966ad4c66 cred=cache pull=ok enforce=true\n[agora-pi] deny tool=write sid=01a22251-5420-72ad-a06a-831966ad4c66 target=/work/foreign-repo/evil.txt hint=被拦：写入目标 /work/foreign-repo/evil.txt 在任务 env /work/task-env 外——请在副本内编辑。\n"
+}

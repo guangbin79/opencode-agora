@@ -1,0 +1,31 @@
+{
+  "piBin": "pi",
+  "cwd": "/work/task-env",
+  "agentDir": "/work/pi-home/agent",
+  "model": "glm-gptload/glm-5.3",
+  "extensions": [
+    "/work/repo/pi-shim/agora-pi-shim.ts"
+  ],
+  "sessionId": "01a22251-71ea-72dd-bca2-602f29d6f73e",
+  "prompts": 1,
+  "settledEvents": 1,
+  "calls": [
+    {
+      "tool": "write",
+      "toolCallId": "call_6afe10ab6a9d4969b8f17e84",
+      "parentToolCallId": null,
+      "argsHasToken": false
+    }
+  ],
+  "results": [
+    {
+      "tool": "write",
+      "toolCallId": "call_6afe10ab6a9d4969b8f17e84",
+      "isError": false,
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Successfully wrote to /work/foreign-repo/allowed.txt\"}]}"
+    }
+  ],
+  "uiRequests": [],
+  "exitCode": null,
+  "stderrTail": "[agora-pi] tool=write sid=01a22251-71ea-72dd-bca2-602f29d6f73e cred=miss pull=- enforce=false\n"
+}

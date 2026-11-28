@@ -1,0 +1,4 @@
+{"kind": "listening", "ts": 1795872103.0432153, "port": 33381, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+mock-agorad on 127.0.0.1:33381 home=/work/agora-home
+{"kind": "cred_for_sid", "ts": 1795872105.8758392, "sid": "01a22251-9c1e-75bf-b33a-455827a2d869", "status": 200, "env_dir": "/work/task-env"}
+{"kind": "tool", "ts": 1795872105.919006, "tool": "check_mail", "x_agora_token": "mock-worker-fe31754b7f02c5d7", "x_agora_sid": "01a22251-9c1e-75bf-b33a-455827a2d869", "token_ok": true}

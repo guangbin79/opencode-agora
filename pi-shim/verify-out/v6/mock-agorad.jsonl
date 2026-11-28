@@ -1,0 +1,3 @@
+{"kind": "listening", "ts": 1795872117.8041806, "port": 38163, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "cred_for_sid", "ts": 1795872119.4723594, "sid": "01a22251-d5cf-72d7-864a-aa25c63ccf90", "status": 200, "env_dir": "/work/task-env"}
+{"kind": "tool", "ts": 1795872119.5159266, "tool": "check_mail", "x_agora_token": "mock-worker-9b45d1a0a1f7f911", "x_agora_sid": "01a22251-d5cf-72d7-864a-aa25c63ccf90", "token_ok": true}

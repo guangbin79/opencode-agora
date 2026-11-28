@@ -1,0 +1,2 @@
+[agora-pi] tool=mcp__agora__check_mail sid=01a22251-d5cf-72d7-864a-aa25c63ccf90 cred=cache pull=ok enforce=false
+[agora-pi] tool=ui_probe sid=01a22251-d5cf-72d7-864a-aa25c63ccf90 cred=cache pull=- enforce=false

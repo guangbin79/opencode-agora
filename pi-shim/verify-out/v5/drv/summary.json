@@ -1,0 +1,31 @@
+{
+  "piBin": "pi",
+  "cwd": "/work/task-env",
+  "agentDir": "/work/pi-home/agent",
+  "model": "glm-gptload/glm-5.3",
+  "extensions": [
+    "/work/repo/pi-shim/agora-pi-shim.ts"
+  ],
+  "sessionId": "01a22251-b408-7388-9434-bc01af60b07f",
+  "prompts": 1,
+  "settledEvents": 1,
+  "calls": [
+    {
+      "tool": "mcp__agora__check_mail",
+      "toolCallId": "call_47fa3e5a02e84a75b6070295",
+      "parentToolCallId": null,
+      "argsHasToken": false
+    }
+  ],
+  "results": [
+    {
+      "tool": "mcp__agora__check_mail",
+      "toolCallId": "call_47fa3e5a02e84a75b6070295",
+      "isError": false,
+      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"check_mail\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}]}}"
+    }
+  ],
+  "uiRequests": [],
+  "exitCode": null,
+  "stderrTail": "[agora-pi] tool=mcp__agora__check_mail sid=01a22251-b408-7388-9434-bc01af60b07f cred=cache pull=ok enforce=false\n"
+}
