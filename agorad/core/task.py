@@ -1033,10 +1033,10 @@ class TaskService:
         视为 0。每次发放重扫——台账只增，等价「首用种子」且免持久化种子态。
         Req: F193：entries/F*.md 文件名承载号（每条目一文件，并行追加零竞速），
         与单文件文本扫取并集——旧形态仓/迁移过渡态兜底，F34 语义不变。"""
-        base = pathlib.Path(project_dir) / "docs" / "reqs"
         nums = []
         try:
-            nums += [int(p.stem[1:]) for p in (base / "entries").iterdir()
+            nums += [int(p.stem[1:]) for p in
+                     (pathlib.Path(project_dir) / _REQ_ENTRIES).iterdir()
                      if p.suffix == ".md" and _REQ_ID_RE.fullmatch(p.stem)]
         except OSError:  # 无 entries/＝旧形态仓：单文件面兜底
             pass

@@ -83,7 +83,11 @@ def _region(reqs_dir):
     entries = pathlib.Path(reqs_dir) / "entries"
     lines = [BEGIN + "\n"]
     for p in sorted(entries.glob("*.md"), key=lambda p: _sort_key(p.name)):
-        first = p.read_bytes().decode("utf-8").split("\n", 1)[0]
+        try:
+            first = p.read_bytes().decode("utf-8").split("\n", 1)[0]
+        except UnicodeDecodeError:
+            raise SystemExit(
+                f"{p.name} 非 UTF-8——条目文件须 UTF-8；先修复该文件再 regen") from None
         title = first[4:].strip() if first.startswith("### ") else p.stem
         lines.append(f"- {title} → entries/{p.name}\n")
     lines.append(END + "\n")
@@ -172,6 +176,12 @@ def check(reqs_dir):
         return 1
     bad, recorded = 0, set()
     for e in data["entries"]:
+        if not (isinstance(e, dict) and isinstance(e.get("file"), str)
+                and isinstance(e.get("sha256"), str)
+                and isinstance(e.get("bytes"), int)):
+            print("FAIL manifest.json 条目记录形态坏（缺 file/sha256/bytes）")
+            bad += 1
+            continue
         recorded.add(e["file"])
         try:
             raw = (entries / e["file"]).read_bytes()

@@ -202,11 +202,24 @@ class TestRegenGuards(unittest.TestCase):
 
     def test_check_fails_clean_on_corrupt_manifest(self):  # Req: F193
         # 坏 manifest＝干净 FAIL（退出 1），不裸崩 traceback
-        reqs = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: shutil.rmtree(reqs, ignore_errors=True))
-        (reqs / "entries").mkdir()
-        (reqs / "entries" / "manifest.json").write_text("{oops", encoding="utf-8")
-        self.assertEqual(reqs_index.check(reqs), 1)
+        cases = ["{oops", '{"entries": "x"}', '{"entries": [1]}',
+                 '{"entries": [{"file": "F1.md"}]}']  # JSON 层/形态层/记录层
+        for text in cases:
+            reqs = Path(tempfile.mkdtemp())
+            self.addCleanup(lambda r=reqs: shutil.rmtree(r, ignore_errors=True))
+            (reqs / "entries").mkdir()
+            (reqs / "entries" / "manifest.json").write_text(text, encoding="utf-8")
+            self.assertEqual(reqs_index.check(reqs), 1)
+
+    def test_regen_names_file_on_bad_utf8_entry(self):  # Req: F193
+        # 非 UTF-8 条目＝点名报错（SystemExit），不裸崩 UnicodeDecodeError
+        reqs = self._tmp_reqs(
+            "# 台账\n\n" + reqs_index.BEGIN + "\n- F1 甲 → entries/F1.md\n"
+            + reqs_index.END + "\n")
+        (reqs / "entries" / "F1.md").write_bytes(b"### F1 \xff\xfe\n")
+        with self.assertRaises(SystemExit) as cm:
+            reqs_index.regen(reqs)
+        self.assertIn("F1.md", str(cm.exception))
 
 
 class TestV3SeedEntriesForm(V3Base):
