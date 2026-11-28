@@ -21,6 +21,7 @@ _ACTIVE = {"dispatched", "running", "done", "verify_failed", "reopened", "blocke
 _AFTER_OK = {"merged", "closed", "cancelled"}  # cancelled 还须非 dependency_failed；派发处终审
 _FROZEN = {"cancelled", "closed", "merged"}    # cancel 不再触碰（merged 不逆转历史）
 _REQ_DOC = pathlib.Path("docs") / "reqs" / "opencode-agora.md"
+_REQ_ENTRIES = pathlib.Path("docs") / "reqs" / "entries"  # Req: F193
 _REQ_ID_RE = re.compile(r"F[0-9]+")  # fullmatch；\d 放 Unicode 数字、$ 放尾换行（round-1）
 _REQ_NUM_RE = re.compile(r"F(\d+)")
 _MODEL_RE = re.compile(r"[\w.-]+/[\w.-]+")  # F55：providerID/modelID（fullmatch）
@@ -1029,12 +1030,21 @@ class TaskService:
     @staticmethod
     def _req_seed(project_dir):
         """种子＝扫 project_dir 台账现存最大 F<n>（F32 双条目场景取 max）；缺文档
-        视为 0。每次发放重扫——台账只增，等价「首用种子」且免持久化种子态。"""
+        视为 0。每次发放重扫——台账只增，等价「首用种子」且免持久化种子态。
+        Req: F193：entries/F*.md 文件名承载号（每条目一文件，并行追加零竞速），
+        与单文件文本扫取并集——旧形态仓/迁移过渡态兜底，F34 语义不变。"""
+        base = pathlib.Path(project_dir) / "docs" / "reqs"
+        nums = []
+        try:
+            nums += [int(p.stem[1:]) for p in (base / "entries").iterdir()
+                     if p.suffix == ".md" and _REQ_ID_RE.fullmatch(p.stem)]
+        except OSError:  # 无 entries/＝旧形态仓：单文件面兜底
+            pass
         try:
             text = (pathlib.Path(project_dir) / _REQ_DOC).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):  # 坏字节同缺文档口径：种子 0（round-1）
-            return 0
-        return max((int(n) for n in _REQ_NUM_RE.findall(text)), default=0)
+        except (OSError, UnicodeDecodeError):  # 坏字节同缺文档口径：置空走并集（round-1）
+            text = ""
+        return max(nums + [int(n) for n in _REQ_NUM_RE.findall(text)], default=0)
 
     def _gate(self, token, tool, tid, state, owner=None):
         """鉴权两段：牌有效→may 粗判→归属细判（R18）。返回 (sid, role)。"""

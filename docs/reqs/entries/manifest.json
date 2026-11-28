@@ -1,0 +1,1054 @@
+{
+ "req": "F193",
+ "form": "docs/reqs/entries/F*.md（文件名承载号）＋opencode-agora.md 生成索引",
+ "source": "迁移前单文件台账 docs/reqs/opencode-agora.md",
+ "original_sha256": "b477bd19bb249d819626da1566b6457037dbddf4190f44f855fa873b140f4e0d",
+ "original_bytes": 492863,
+ "entry_count": 174,
+ "entries": [
+  {
+   "file": "F1.md",
+   "title": "F1 强制隔离执行（S5）",
+   "sha256": "d5a92e95ebe833a1bbe8ed706e148158db32011bc729e49809dfa8edff59b952",
+   "bytes": 1356
+  },
+  {
+   "file": "F2.md",
+   "title": "F2 任务登记（S6）",
+   "sha256": "f0ed8e54733303545478ab47d253d7c4e624d679e81e80ca07cbd801b0c319a4",
+   "bytes": 966
+  },
+  {
+   "file": "F3.md",
+   "title": "F3 派发与链（缺省链深 5 与嵌套边界被 F41 替代；并发配额全局口径被 F45 替代）",
+   "sha256": "cbd0d5586efb2f3d2a6f1d392d162e15c79165a2a912f3359ab14c78564ca06a",
+   "bytes": 844
+  },
+  {
+   "file": "F4.md",
+   "title": "F4 双向实时消息（S3）",
+   "sha256": "d2d04a2b021ceb1292494179a4f61464ac2cc01a158a9bead57244ae2ee6be14",
+   "bytes": 1060
+  },
+  {
+   "file": "F5.md",
+   "title": "F5 自上而下健康检查（S4）",
+   "sha256": "3f7d70b8e76bbdddd24aba38951e086cac8a06693abf07790357abadcee6565e",
+   "bytes": 3294
+  },
+  {
+   "file": "F6.md",
+   "title": "F6 崩溃恢复（S4）",
+   "sha256": "e96e8fdc22987e5b37f84e22ed1512a08e76d3bb2d9439d4c8c662b240ba1f98",
+   "bytes": 722
+  },
+  {
+   "file": "F7.md",
+   "title": "F7 验证门与自动合并（S1）",
+   "sha256": "055fa49c236ef33d12ab3ebbb71d2e25c077f4016cd9d75ee1826c31a2a73634",
+   "bytes": 1338
+  },
+  {
+   "file": "F8.md",
+   "title": "F8 审计留痕",
+   "sha256": "15be50216f7dc5287818bf21471f439999a8a0971b23f164aa6b0e55e44adc03",
+   "bytes": 252
+  },
+  {
+   "file": "F10.md",
+   "title": "F10 结果报告（S6）",
+   "sha256": "b5e3dbf8d67b429489911b9d9063fd9469e71538c8a7474326e8d95e9c937246",
+   "bytes": 489
+  },
+  {
+   "file": "F11.md",
+   "title": "F11 中止派发链（承接 §2 人中止权）",
+   "sha256": "c73e793ae5c211d8168fe54acb6e3bf9dfa2066adbcd045b0ba9636387f38099",
+   "bytes": 1013
+  },
+  {
+   "file": "F12.md",
+   "title": "F12 启用域（2026-10-27 用户裁定）",
+   "sha256": "06a72ae229527033dab4a2654e32e1c798604d76a7491c395b8750249a4a3faa",
+   "bytes": 1119
+  },
+  {
+   "file": "F13.md",
+   "title": "F13 参数契约硬化（2026-10-28）",
+   "sha256": "d4ec36d9df05c3c2191a471b3a8e28f1f8042c2947acb4534f5e219129c0c758",
+   "bytes": 1310
+  },
+  {
+   "file": "F14.md",
+   "title": "F14 agora wait 阻塞谓词（2026-10-28；缺省超时 1800 被 F61 替代）",
+   "sha256": "e23c8d355871014f8525e317bd45a20bb61562c807984f7539a0cbfcb9bd28f7",
+   "bytes": 2458
+  },
+  {
+   "file": "F15.md",
+   "title": "F15 env 活性进观测与僵态判据（2026-10-28）",
+   "sha256": "4c90290f2e0b0a59fedcaf31404d2a012dfe3e033a8a79df77dc07ce3148308a",
+   "bytes": 1239
+  },
+  {
+   "file": "F16.md",
+   "title": "F16 sid 血统——dispatcher 换号链边连续（2026-10-28）",
+   "sha256": "ab8b91208b48cb48981b3e6018d85efe221d172088252702d539b89e8bdf764a",
+   "bytes": 1075
+  },
+  {
+   "file": "F17.md",
+   "title": "F17 hook 无凭据拒因指路 check_mail（2026-10-28；文案形态被 F26 替代）",
+   "sha256": "1af29b4f65a693a1f0323c9f221b1f30e8790932a57eb6cac3adb092fbb3cd42",
+   "bytes": 1464
+  },
+  {
+   "file": "F18.md",
+   "title": "F18 插件侧 worker PATH 注入（2026-10-28，gt-26c027）",
+   "sha256": "2016858f36e1a6c948ad180ac3a5240f99df3ef3aa7759ffde9cd32d5c666f82",
+   "bytes": 1118
+  },
+  {
+   "file": "F19.md",
+   "title": "F19 worker 牌换号自愈——活动任务漂移即改绑（2026-10-28）",
+   "sha256": "a25f002326cf28609965b511c188c287005b99188037a1ca122041bf71a0d049",
+   "bytes": 1074
+  },
+  {
+   "file": "F20.md",
+   "title": "F20 账本尾读＋有界瘦身（2026-10-28，gt-a02ab1）",
+   "sha256": "5fb95028533eb08b8451d5b6a88f338c58707bbeb370a628f5b9e74620a19a5b",
+   "bytes": 873
+  },
+  {
+   "file": "F21.md",
+   "title": "F21 dispatcher 侧换号改绑——post 非链边死号自愈（2026-10-28，gt-31ecee）",
+   "sha256": "98db80f7fc01c7a5fb9f426f61a53dfff8c0c32274295e678f33a677aadf0b79",
+   "bytes": 1455
+  },
+  {
+   "file": "F22.md",
+   "title": "F22 同仓协作面——repo_board＋peer 留言（2026-10-28，gt-5ba70a 用户裁定）",
+   "sha256": "00c1c5a93a23d0a61594fe920205e727607bfcc276eab17fa9340d07a5b9edd7",
+   "bytes": 2175
+  },
+  {
+   "file": "F23.md",
+   "title": "F23 verify 流程加固——建单原子登记＋派发硬闸（2026-10-28，gt-54d5fc；correct 剧本产物）",
+   "sha256": "af3296a0630b8d30f17a09067c6d14ac27e9e81987f911b513037cfddd5ee4bb",
+   "bytes": 1622
+  },
+  {
+   "file": "F24.md",
+   "title": "F24 任务 id 前缀 task-＋历史 gt- 终身双兼容（2026-10-29，gt-99ae7b 用户裁定）",
+   "sha256": "608db022609dbbc6a864d20eaeab975a607080afebab4f1aadc303e95303e2bd",
+   "bytes": 859
+  },
+  {
+   "file": "F25.md",
+   "title": "F25 worker 凭据周期重注入自愈（2026-10-29，task-4d9fff）",
+   "sha256": "d4878f63698bc058e0fb5ffcda8c30295766e1d92febb87279379331aac1f21e",
+   "bytes": 4568
+  },
+  {
+   "file": "F27.md",
+   "title": "F27 macOS 兼容——setsid 去硬依赖＋lift detached 拉起＋平台口径如实（2026-10-29，用户裁定\"做\"）",
+   "sha256": "99cf36f176aa4633750bb53f2d7b9458cb9f165c70a4ddf71fb9b08711c01035",
+   "bytes": 2262
+  },
+  {
+   "file": "F26.md",
+   "title": "F26 hook 拒因分流＋wrong-door 副本换算＋BOOT 副本行（2026-10-29，task-fb8b01）",
+   "sha256": "e03f76b000fc76189a1605ca1a9e929f2c3ce772799674374d8fa2ae310d19b1",
+   "bytes": 1596
+  },
+  {
+   "file": "F28.md",
+   "title": "F28 cancel 忙碌闸＋agora status 三态判读（2026-10-29，task-7f4cfe）",
+   "sha256": "7d66aa483fc2800242421d77e904ae2a1456f989af06226c9e9f6e46763e79d9",
+   "bytes": 1886
+  },
+  {
+   "file": "F27-2.md",
+   "title": "F27 拉取闭合加固：attach 分流＋readish 拉取＋拒因枚举＋等价性结论（2026-10-29，task-f151ab）",
+   "sha256": "b880f6a54f695a576dc93d68758ba065208370f8d2facdad2e5ce24d17128c43",
+   "bytes": 2166
+  },
+  {
+   "file": "F27-3.md",
+   "title": "F27 写面 not_worker 路由：root 死条文收殓（2026-10-29，task-305aff）",
+   "sha256": "70813d345c98639278a394a23ab535011a450acac1748bfff70faa5be4dbca9f",
+   "bytes": 1164
+  },
+  {
+   "file": "F24-2.md",
+   "title": "F24 worktree 环境名去重 task 字面量（2026-10-29，task-5c520c）",
+   "sha256": "555c66ec9ecfd9c923d6d75835ef83ccd2caeca62b970042c73be05d4019acdb",
+   "bytes": 891
+  },
+  {
+   "file": "F29.md",
+   "title": "F29 任务 id 生成前缀 ag-——task 字面量退役（2026-10-29，task-de9871 用户裁定）",
+   "sha256": "b2b42b9ebda124d6cfd56142bd5a479f0cd19e4ab6890a99ac1dcea48a54986c",
+   "bytes": 1117
+  },
+  {
+   "file": "F30.md",
+   "title": "F30 嵌套派发完整闭环＋after 失败／主动取消分义（2026-10-29，用户裁定）",
+   "sha256": "03a9a3c92cae2e03631a0660bdb753dbfb1b728253417b11ca8b84ee9d228b45",
+   "bytes": 2232
+  },
+  {
+   "file": "F31.md",
+   "title": "F31 PyPI 分发——pipx 一条链完整安装（2026-10-30，用户裁定\"打进去\"）",
+   "sha256": "058530b668365af67c1b790f5b945070d1219adb671aa8eb817df19c93a9809c",
+   "bytes": 1891
+  },
+  {
+   "file": "F32.md",
+   "title": "F32 门环境消毒＋凭据半条缓存拉取放宽（2026-10-30，用户裁定\"都修\"）",
+   "sha256": "a4ae8a208f55d20aef5f2184a0ddd9a493c6edf811831ce5a7aaacd7d4daab1d",
+   "bytes": 1626
+  },
+  {
+   "file": "F32-2.md",
+   "title": "F32 门内自动 rebase——同仓并行 non-ff 干净同步（2026-10-30，用户裁定）",
+   "sha256": "63b1b6dfd187fe149f84d377e6c2f2c4d19644c8322833ec8114bca82de479ee",
+   "bytes": 1482
+  },
+  {
+   "file": "F33.md",
+   "title": "F33 agora 闸豁免面收编 req-gate 门记录目录（2026-10-30，ag-deef8f）",
+   "sha256": "acc324718ec84025d95363953e5821d3b804e11c1dd7ceabd368f009b57688b0",
+   "bytes": 828
+  },
+  {
+   "file": "F32-3.md",
+   "title": "F32 令牌/易失件落盘权限——write_ephemeral 建 tmp 即 0600（2026-10-30，安全评审收尾，裁定记录 ag-20898a 消息 649）",
+   "sha256": "cc5fad7c21977e434f128d922eada1bc113d21f7ca275b1661ba6a0bbc097348",
+   "bytes": 739
+  },
+  {
+   "file": "F34.md",
+   "title": "F34 req 编号服务端发放——并行撞号根治（2026-10-30，ag-76ad62）",
+   "sha256": "c7891109f4c409a53b41d1c89e09b80e640e7a4b43c793d9cb8d38a010ebc30c",
+   "bytes": 1407
+  },
+  {
+   "file": "F35.md",
+   "title": "F35 门干净检查未跟踪名册——.git/info/exclude 机制化（2026-11-01，用户裁定）",
+   "sha256": "eb4bd4130d7303428f243c936d170d2d6e3702208c38d3b5c7d274e39c4b9ac6",
+   "bytes": 1391
+  },
+  {
+   "file": "F36.md",
+   "title": "F36 verify 超时软硬双顶——软顶拍不杀、硬顶杀＋超时路由派发方（2026-11-01，用户裁定）",
+   "sha256": "0aa6b9f994e2a635814c68572c7954799ec4b6f2734ec43c7ca31f76a3bee96b",
+   "bytes": 1622
+  },
+  {
+   "file": "F37.md",
+   "title": "F37 收回 worker 验收授权——全局角色判定＋子任务继承（2026-11-01，用户裁定；W-3，review-loop R1 证据 20261101-1716-e69a8bb7 C 册）",
+   "sha256": "9a29f4e7c3ce659fe57e426fd16dcebdf0345e26b5da2681871a082a85a8e533",
+   "bytes": 2702
+  },
+  {
+   "file": "F38.md",
+   "title": "F38 R1 修复批次二——门记录豁免位置约束＋after 环治理＋push 进程组杀（2026-11-01，ag-84946d；review-loop R1 证据 20261101-1716-e69a8bb7 裁决 W-1/W-2/F-1 修＋F-PROC-1 测试补齐）",
+   "sha256": "2bad568774d7ee8812de825b376be01655e4b1a264925d8d4024e995d29cf211",
+   "bytes": 2580
+  },
+  {
+   "file": "F39.md",
+   "title": "F39 ag-0d2daa 检出供给与服务侧 push 行为族（收编，2026-11-01，R1 评审 S1）",
+   "sha256": "7a2d9466e0c49a692442be9c890ef65190f4dfe4a7415b54cfcaa59bc3a9bce3",
+   "bytes": 1032
+  },
+  {
+   "file": "F40.md",
+   "title": "F40 backlog triage 系列（收编，2026-11-01，R1 评审 S2）",
+   "sha256": "a54adf03c4d179a93a4afa765e0ae4939c988b62ffbe96090a369b5c5ba84099",
+   "bytes": 662
+  },
+  {
+   "file": "ag-830b1b.md",
+   "title": "ag-830b1b gate verify 输出管道解码加固——errors=replace（2026-11-02，ag-fa17e4 三轮门崩根因收编）",
+   "sha256": "fddd033f9b718bd002fcddc2680e97f9804894f7b8b3967377f583a27a88ce5f",
+   "bytes": 1108
+  },
+  {
+   "file": "ag-e96140.md",
+   "title": "ag-e96140 gate 分支处理路径解码加固——gitx plumbing/外呼/页面读全量 errors=replace（2026-11-02，ag-fa17e4 第 8 轮门崩续修）",
+   "sha256": "9d23507445c016cba4903b7a45113d5e1f86cf02bfbbd5899969ec346ace62cd",
+   "bytes": 1732
+  },
+  {
+   "file": "F41.md",
+   "title": "F41 派发保险丝校准——链深 3、配额 6、叶子层收回嵌套派发权（2026-11-02，用户裁定）",
+   "sha256": "085a63e146594ae52fd631e98742f425b8b96e3f783c4bc22f6da94499e3ba1e",
+   "bytes": 893
+  },
+  {
+   "file": "F45.md",
+   "title": "F45 广度按主会话分池——配额池从全局改按血统（2026-11-02，用户裁定）",
+   "sha256": "ab6a3f950e4db2983018d9e8c614896efd90def540f9b70e44a05d914a3c117d",
+   "bytes": 758
+  },
+  {
+   "file": "F43.md",
+   "title": "F43 凭据不进上下文——worker 牌落盘＋指针注入（2026-11-02，用户裁定）",
+   "sha256": "7e1760b87356ae34063453d33bb6ba08390e1ddf687bf50b6c157cf4ee71b099",
+   "bytes": 2977
+  },
+  {
+   "file": "F42.md",
+   "title": "F42 消息分级批量注入——note 聚合 digest 免通知投递（收编，2026-11-03，主树累计评审 H-3，de528b7）",
+   "sha256": "77c48d8eb245fb784c77ad356902c513a1e762919be034aaeb12e4a76967d525",
+   "bytes": 459
+  },
+  {
+   "file": "F44.md",
+   "title": "F44 任务页「关联」段——父/子/after 链与近 8 事件摘要（收编，2026-11-03，主树累计评审 H-4，bba9720）",
+   "sha256": "42867f51c77e18509560de33ac4f6cf81c4a394b2151c52e85d5200b4c08316f",
+   "bytes": 319
+  },
+  {
+   "file": "ag-49312d.md",
+   "title": "ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21）",
+   "sha256": "f5a4af5eb19ef26658cc65f30ca84ebe5da4d40a427211dcda5964ad00a419dc",
+   "bytes": 373
+  },
+  {
+   "file": "ag-fc67bc.md",
+   "title": "ag-fc67bc agorad.env 旋钮缺省层——env>文件>代码默认（收编，2026-11-03，主树累计评审 S-3，a0a8133）",
+   "sha256": "657b34874af19fb2805e9d2e0d5acf00468a3ac20fccc754aee2f7623c95df1d",
+   "bytes": 348
+  },
+  {
+   "file": "F48.md",
+   "title": "F48 board 数据面 N+1 根治——full view 单调用＋懒 detail（2026-11-03，ag-87612e 实测）",
+   "sha256": "88c129f6c48bc9ab319947ebf791d6d820d5be0523e2aa9edebc9e3c14f8f470",
+   "bytes": 2090
+  },
+  {
+   "file": "F50.md",
+   "title": "F50 跨仓交付编排纪律——不改 gate，纯文档（2026-11-04，用户裁定；来源 wiki/orch/agorad-improvement-20261104.md 改进 1；实证 ag-f9137c 三连 reopen）",
+   "sha256": "2a46a3dfd37a00972ce8e4746b1187e262bde483e2d2f10274139b09dd597c26",
+   "bytes": 1150
+  },
+  {
+   "file": "F51.md",
+   "title": "F51 verify 任务级预算——timeout 随 verify 字典（2026-11-04，用户裁定；来源 wiki/orch/agorad-improvement-20261104.md 改进 2；超时双顶语义沿用 F36）",
+   "sha256": "6d7f1377923afa2a444a082040970ff7232d94bc162e80ee61aac25c29df730c",
+   "bytes": 1425
+  },
+  {
+   "file": "F53.md",
+   "title": "F53 派发上下文留痕——wiki/why/<tid>.md 按需锚定（2026-11-04，用户裁定；主会话追溯/复用两场景讨论）",
+   "sha256": "bed8968053b21fdcee01d6d055df9185de1f54fca1157dcf6d7b5483221e6be3",
+   "bytes": 1064
+  },
+  {
+   "file": "F52.md",
+   "title": "F52 stalled 拍人附末次活动摘要（2026-11-04，用户裁定；来源 wiki/orch/agorad-improvement-20261104.md 改进 3）",
+   "sha256": "5ebe74c1f4714d2da209ce5c3979cc2cd5cb8ca51712a3671e39fa10d7b10dc1",
+   "bytes": 1055
+  },
+  {
+   "file": "ag-6099ba.md",
+   "title": "ag-6099ba 并发附牌单飞——cred 拉取在途共享，灭空窗无牌拒（2026-11-05，ag-fc5db0 丢投实证根修）",
+   "sha256": "a69cc136837268306acd09abf2417b08d4011194ca59810b8a3a6aaac1fb9da5",
+   "bytes": 1562
+  },
+  {
+   "file": "F54.md",
+   "title": "F54 验证中间态两边会话可见——门启动拍＋board 投影（2026-11-05，用户裁定「验证中间态两边会话可见」）",
+   "sha256": "3a4d40dc57b48b14741cc0c91a53f0183942793b72b63b103c55efde00b1bc3f",
+   "bytes": 1400
+  },
+  {
+   "file": "F55.md",
+   "title": "F55 任务级 worker 模型字段——model 逐回合携带（2026-11-06，用户裁定「Router 轻 Worker 按任务复杂度分档」；分拣口径被 F74 替代）",
+   "sha256": "105b1921fc6b567851f45bd756715777a7a79ab0c84e563875942145da33f268",
+   "bytes": 2455
+  },
+  {
+   "file": "F56.md",
+   "title": "F56 doctor 挂待选模型清单——models() 归一（2026-11-06，用户裁定「派发方需知候选模型」）",
+   "sha256": "f4c5f5ef7415cc100db576df3c1004cfafdf847d4a2a6a70dd9d19926e5fc35f",
+   "bytes": 3303
+  },
+  {
+   "file": "F57.md",
+   "title": "F57 任务经济性采集——done 附 usage＋board 按 model 分桶（2026-11-07，用户裁定「F55 分拣需数据校准面」）",
+   "sha256": "05a5a0ddb5e7b482b99dccbe172ee15cc5f8c794faa8fb85c6f0dd2826dae8f6",
+   "bytes": 3803
+  },
+  {
+   "file": "F59.md",
+   "title": "F59 卡住证据包——stalled 拍人附证据＋需求草稿页（2026-11-07，用户裁定「派发方判死因缺证据」）",
+   "sha256": "47393364c45d9be6580a6337c9909a9cb6de67dda1988cfdbb5d41b1bd9cfa9c",
+   "bytes": 3032
+  },
+  {
+   "file": "F60.md",
+   "title": "F60 merged 沉淀提示＋worker 经验记稿合同——结论沉淀断链接通（2026-11-07，用户裁定「worker 稿只走 note 归集，公共记忆面不直写」）",
+   "sha256": "03c4ce3614cb1d26b3addca512dd2ba8a3f0d679323fb28f3fce7dd7f84cf40c",
+   "bytes": 1639
+  },
+  {
+   "file": "F61.md",
+   "title": "F61 agora wait 超时可外部定义＋缺省抬至 1 小时（2026-11-07，dispatcher 裁定；承接 ag-649620 评审②）",
+   "sha256": "1cf6ced401b783904f28c04863f730d01a11116dfd61b506d1855747fb849a33",
+   "bytes": 1511
+  },
+  {
+   "file": "F64.md",
+   "title": "F64 接口正交化收官：CLI dispatch/watch 一体化＋MCP sleep 改名＋board 判读字段（2026-11-07，dispatcher 裁定；承接 ag-649620 detached spawn 无唤醒裁定＋F61 超时定义）",
+   "sha256": "5b9089e8e9267d13375ac98774b9894345168f86d429e89f4bd4670d7aea37cb",
+   "bytes": 2526
+  },
+  {
+   "file": "F70.md",
+   "title": "F70 stalled 自检提示——自动纠偏但不处置（2026-11-10，用户裁定「僵态自检提示有时能救回仍在生成的 worker」）",
+   "sha256": "ed99962e5ada40c1d067205abfaf99c3e5ccdb4a12f83736ffcbaacdd5a712d2",
+   "bytes": 1606
+  },
+  {
+   "file": "F71.md",
+   "title": "F71 重派 env 不在盘自愈重建（2026-11-11，dispatcher 裁定；触发事故 ag-724152）",
+   "sha256": "f18bdd69a67319b54d57cf143bf4fbeac7a0138971fc17539d33ec1d10758361",
+   "bytes": 2147
+  },
+  {
+   "file": "F72.md",
+   "title": "F72 env 丢失任务一次性 env-gone 升级（2026-11-11，dispatcher 裁定；触发事故 ag-724152）",
+   "sha256": "0fdd436ee3a912dc2329f1100a50a4fc66c509b2bfb6c47f8706e019b3e0c1f3",
+   "bytes": 2282
+  },
+  {
+   "file": "F73.md",
+   "title": "F73 board 手动 worker 提示——p 内置自检＋P 自定义（2026-11-11，用户裁定「任意选中任务可手动提示」）",
+   "sha256": "fd3135400010b5183e6c85b0e624f0d41232cfbcb57dad1da611fe9768d487f0",
+   "bytes": 1947
+  },
+  {
+   "file": "F74.md",
+   "title": "F74 F55 分拣口径修正——机械档显式传 glm-5.3-flash（2026-11-11，用户裁定「opencode 默认会改变，写清楚用 glm-5.3-flash」）",
+   "sha256": "d1d282c8b7bd6f09898ebf6c5d190bd35ff4e0777772b00fbae96b18916040a0",
+   "bytes": 1334
+  },
+  {
+   "file": "F75.md",
+   "title": "F75 CLI 派发错址自动修复与积压消息补交（2026-11-11，dispatcher 裁定；触发事故 ag-7a0f5a/ag-40a1fa）",
+   "sha256": "565d392e81278368fc544bc99762d65a9b86e172891bf86720586459e9e668aa",
+   "bytes": 2847
+  },
+  {
+   "file": "F76.md",
+   "title": "F76 stalled/env-gone 升级恢复消息通知（2026-11-11，gt-5bc312 勘误；触发事故 ag-acc22e 死锁）",
+   "sha256": "391bec833a4580998dc84671ab423942e0275c4aa5b9577c4f71e8daa9a2f943",
+   "bytes": 3322
+  },
+  {
+   "file": "F77.md",
+   "title": "F77 board 手动立即拍僵——! 键 root 戳链（2026-11-11，用户裁定「不想等 20min 或未达阈值但看出该有人动」）",
+   "sha256": "861627be8385b419a65db7e7dc0d4dd4447749a1c27734fa0188750ec5309368",
+   "bytes": 2344
+  },
+  {
+   "file": "F78.md",
+   "title": "F78 BOOT kind 纪律禁令化＋no-op 申报改走 question（2026-11-11，用户裁定；触发事故 ag-c25768）",
+   "sha256": "687aee16b7716ae96cc92379d1b20d2100708ac80f986b6afd9f0924443e4a75",
+   "bytes": 2229
+  },
+  {
+   "file": "F79.md",
+   "title": "F79 原生 question 三分支——worker 拒＋主会话邮件联动＋BOOT 纪律行（2026-11-11，dispatcher 派发；触发事故 ag-f51f40）",
+   "sha256": "01d78723c56574efe3fdb06d045de747daa414668b92280264c84faddc8c71f7",
+   "bytes": 2718
+  },
+  {
+   "file": "F81.md",
+   "title": "F81 verify 命令死分类——命令死≠活差，死类唤醒派发方不弹 worker（2026-11-11，用户裁定；触发事故 ag-c49b21）",
+   "sha256": "e2d844227e69dcf750c88cd35ca51456caa74149e6ca6bec152870dcf5ce25b2",
+   "bytes": 2939
+  },
+  {
+   "file": "F80.md",
+   "title": "F80 派发方侧 no-op 申报文案统一 F78 口径（2026-11-11，用户裁定；停止条件裁定 ag-f951bd）",
+   "sha256": "b98f1b9a61cb4b07f1ae61734bea32330927dede73de7643e00bcdae83162785",
+   "bytes": 2836
+  },
+  {
+   "file": "F82.md",
+   "title": "F82 verify 死分类补 rc=2＋ENOENT 形态——覆盖 ag-c49b21 原始形态（2026-11-11，用户裁定「补」）",
+   "sha256": "df4d645b8e8bd70193b3d22f0109268716e7fad1da42700af3cb48e9b663ce53",
+   "bytes": 2799
+  },
+  {
+   "file": "F83.md",
+   "title": "F83 撞号改号双查缺口——repo_board 投影 req_id＋BOOT 纪律行（2026-11-11，用户裁定「修」；触发事故 ag-3136b4/ag-a8531f 同根因两起）",
+   "sha256": "4d4f1cd6f53fbb2bfa86aafee25a247b5360e071651b11cf2737d01a78137f5d",
+   "bytes": 1723
+  },
+  {
+   "file": "F84.md",
+   "title": "F84 写闸目标越界——worker cwd 与 target 同在 env 才放行（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "003c0cfc05cc7f06d09a2f5b6bedb965e92a6d23436e8844211c73d201f3f804",
+   "bytes": 1498
+  },
+  {
+   "file": "F85.md",
+   "title": "F85 task_dispatch 公共响应去密——不回传 worker token（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "cad4d13696f3a87373a872969323f4960eae8480e111d2133d24d6e010323b99",
+   "bytes": 1423
+  },
+  {
+   "file": "F86.md",
+   "title": "F86 凭据并发串行化——Auth 修改与 ephemeral 原子落盘（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "70563922b5535759284a58055e2dbc297536bd494356138531be696806b75cfb",
+   "bytes": 1384
+  },
+  {
+   "file": "F87.md",
+   "title": "F87 消息交付 inflight 语义——在线注入与 check_mail 不重复不丢失（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "05748b15dc2a307c86cd8a896de3b1fa57564d9e39f0490d736a5663bce7646b",
+   "bytes": 1828
+  },
+  {
+   "file": "F88.md",
+   "title": "F88 满池重派不计自身——blocked/stalled 恢复不被配额锁死（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "a1164a4b15f8bcc10716630f3a629f55b5ed0273e8b13f66bd0041de199b8e4d",
+   "bytes": 1245
+  },
+  {
+   "file": "F89.md",
+   "title": "F89 接口字符串契约单点化——MCP deliverable＋HTTP 坏类型 400（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "6c1c0aa9a75f7f90899f3b4fdf162c01a98439f1de703e4a6ca0d67e54eb1576",
+   "bytes": 1469
+  },
+  {
+   "file": "F90.md",
+   "title": "F90 仓库身份 realpath 归一——路径别名不裂仓（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "6ff38c8743c23091c45fdabffb80ad6e1ab7329e8c1819c7bf75c26289f69fe3",
+   "bytes": 1415
+  },
+  {
+   "file": "F91.md",
+   "title": "F91 快照入口规范化——版本/坏行 fail-fast＋旧行补缺省（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "ce5de73a3c038c529f91a19bd78bcd82393aee9e1794ef464389f4d73f230005",
+   "bytes": 1449
+  },
+  {
+   "file": "F92.md",
+   "title": "F92 Store 消息/事件读缓存——热读零触盘（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "26ee2c6efda8d9f34b6dec17fb645dae76b0041290024fda501608abfedcac36",
+   "bytes": 1858
+  },
+  {
+   "file": "F93.md",
+   "title": "F93 退役插件接口清理与全量收尾（2026-11-12，用户目标「稳定性、性能」）",
+   "sha256": "93ae68e1b12214652f7e2f38171031448e8dad2e35f1ef90bc3012b3c24886a8",
+   "bytes": 1476
+  },
+  {
+   "file": "F94.md",
+   "title": "F94 建单钉死目标分支与 delivery 投影——交付目标不随主检出换支漂移（2026-11-12）",
+   "sha256": "7f198ea20e2ae3a6b0b4924c06cb78bcbe825476a16aceddc7192d06ce5ee789",
+   "bytes": 2688
+  },
+  {
+   "file": "F95.md",
+   "title": "F95 client_key 幂等建单——网络重试不重复建 worker（2026-11-12）",
+   "sha256": "08a0f51c51f8dfa746e9bb8a0850003b4301590e51746565a92a1644545292cf",
+   "bytes": 2524
+  },
+  {
+   "file": "F96.md",
+   "title": "F96 实例隔离与仓级交付锁——多实例同仓不互删、最终推进不竞速（2026-11-12）",
+   "sha256": "5bca9f3b583fbf1576f3eb345f925e480c2a25e1a1ef0ccb7fceb87088cacd06",
+   "bytes": 3198
+  },
+  {
+   "file": "F97.md",
+   "title": "F97 根级未跟踪隐藏目录自动入名册——门干净检查同轮自愈（2026-11-12，用户裁定）",
+   "sha256": "9d72053b52dc11c59341ec2dff68b43ae98eb5e988d21a3f2ae5226c3acdaca4",
+   "bytes": 2215
+  },
+  {
+   "file": "F98.md",
+   "title": "F98 managed 远端优先交付——远端权威定基/锁内 ff 发布/交付终局契约（2026-11-12；已被 F108 取代——managed 一律本地权威，原文留档禁删）",
+   "sha256": "1c02076a15eceec3898027b4327f6a64bccdfa3a58ab21eb7807a8fba291dcc1",
+   "bytes": 4947
+  },
+  {
+   "file": "F99.md",
+   "title": "F99 verify 命令卫生——登记面静态闸＋quick 历史过滤＋doctor 审计（2026-11-12，ag-df192c 假红根治）",
+   "sha256": "c2506263928c49ea69f05f3de7f0eaacc70bd5a83d3a03131e580a04c0f3725a",
+   "bytes": 3703
+  },
+  {
+   "file": "F100.md",
+   "title": "F100 无origin本地权威交付与恢复——钉死本地定基/CAS ff-only 推进/崩溃收敛（2026-11-12）",
+   "sha256": "d271bda0312017e2301f09ee2c09a9216543f859208371e851ca2adb323b6b49",
+   "bytes": 3821
+  },
+  {
+   "file": "F101.md",
+   "title": "F101 external_branch 外部交付确认——handoff 驻留与 task_deliver 协议（2026-11-13）",
+   "sha256": "6fc96e2ee38c4a4cf8084f1237198f97c445b205ad9c61bb77676d60270d3f22",
+   "bytes": 5043
+  },
+  {
+   "file": "F102.md",
+   "title": "F102 多实例交付端到端证明与公共文档收尾（2026-11-13）",
+   "sha256": "2ae5c048ce080d187ebadc05b48a829b182ff6e5c5a476fb7d325f0c15305f0b",
+   "bytes": 3933
+  },
+  {
+   "file": "F103.md",
+   "title": "F103 push_unconfirmed 终局分类——push 成功后复核探针不可得≠远端确认不含（2026-11-13）",
+   "sha256": "d10736a90eb4bd2bbdc35b5f6c7edf028534ca75e1eb7e5c751b31530ad17204",
+   "bytes": 2794
+  },
+  {
+   "file": "F104.md",
+   "title": "F104 agora CLI cancel 子命令——他池任务取消的 root 通道（2026-11-13）",
+   "sha256": "ecd09349f74c0dd4de8c668699a564263dadc40fb083176b94f4c9b4f5eb1423",
+   "bytes": 2206
+  },
+  {
+   "file": "F105.md",
+   "title": "F105 external 交付假冲突自愈一次＋终局冲突清单——过期基点重读/重 fetch（2026-11-14）",
+   "sha256": "1353f5c20c7a8d0550f0a32c2a26561a898c84b95ee431967324866e4a24b18c",
+   "bytes": 3280
+  },
+  {
+   "file": "F106.md",
+   "title": "F106 已告知留痕——wiki/reported.md append-only 汇报账（2026-11-15，用户裁定；来源：Anthropic「Building always-on agents」对照——四类记忆第四类「已告知内容」无 durable 载体）",
+   "sha256": "753e547849b7e65453db584ab24570a8bb1dd0f24243f1aa85e1f2253ca7a452",
+   "bytes": 1038
+  },
+  {
+   "file": "F107.md",
+   "title": "F107 verify 门 base-red 探针（2026-11-15，已实施；三裁决＝用户 2026-11-15 裁定；探针死分类经 ag-d68faf 修订为 base 阶段判别红）",
+   "sha256": "05ab1145004a722a7881e0e3e50729069e466ab276e0d6e1429942f7c10a43d2",
+   "bytes": 2643
+  },
+  {
+   "file": "F108.md",
+   "title": "F108 managed 一律本地权威——废除远端优先＋建单缺省父支取主检出当前分支（2026-11-16，用户裁定）",
+   "sha256": "2baaaebffe8c80a9d4da0557eff87e25ead5ca52a220352487da038f783f42d7",
+   "bytes": 2996
+  },
+  {
+   "file": "F109.md",
+   "title": "F109 零网络交付栈——baseline/contains 恒本地＋legacy origin 推送面与 F98 远端原语整体移除（2026-11-17）",
+   "sha256": "6cade24f96d4bfd13bef551bc3fa91d52d92051e2604098c24b716e44a2f01be",
+   "bytes": 3997
+  },
+  {
+   "file": "F110.md",
+   "title": "F110 交付终局三修——non_ff 确认点 diverged 预判＋origin 未出版对账＋awaiting_external 超龄升级（2026-11-17）",
+   "sha256": "7da2b676d7c4e1d836aca3d4aa7eea744a9bd42a81faa5e404f62aacc755dbfc",
+   "bytes": 3281
+  },
+  {
+   "file": "F111.md",
+   "title": "F111 评审锚绑定任务起点——`.review-base` 链根双件锚（2026-11-17）",
+   "sha256": "0d26a294444a86a51f849339e169ccf6c41f1176915562abe5ba3104af341abd",
+   "bytes": 2315
+  },
+  {
+   "file": "F112.md",
+   "title": "F112 门按仓分池——同仓串行、跨仓并行（2026-11-18）",
+   "sha256": "05dfb8ac8f61d4a26fcfef2a7a0f64d4ad96167ee6d03d0ef9a6d20883b0f38c",
+   "bytes": 1614
+  },
+  {
+   "file": "F113.md",
+   "title": "F113 版本指纹自检——载荷漂移告警（2026-11-18）",
+   "sha256": "5803b05428756f002851ec7cb41ae6b81dec619ec4813623b32f5c0c1c0bb563",
+   "bytes": 1065
+  },
+  {
+   "file": "F114.md",
+   "title": "F114 门审 review_cmd——评审执行权收归服务（2026-11-18）",
+   "sha256": "0f16a79f7e82c29f205bf571866081b8484c1acc2bc0744dccb521bea05c17f0",
+   "bytes": 2573
+  },
+  {
+   "file": "F115.md",
+   "title": "F115 看板派发会话分组层——board_tui 根层按会话分组（2026-11-18）",
+   "sha256": "dcba4d9771c9c326f0401cba5cd52a032076fca499f7655855b9543cee01ac87",
+   "bytes": 1537
+  },
+  {
+   "file": "F116.md",
+   "title": "F116 跨进程 gate 资源闸——repo 锁＋可配置全局并行数（2026-11-19）",
+   "sha256": "f4475d554aa7d423986804b24847c75de0de3b38a761a4b91c79fb869a62ce6d",
+   "bytes": 3124
+  },
+  {
+   "file": "F121.md",
+   "title": "F121 unpublished 对账支持拆分/混合出版——hunk 级 patch-id 全覆盖（2026-11-19）",
+   "sha256": "75381dbe2a8c34291baeafabe3bd428f4dd504180257a8c4a38efbe6dc009e66",
+   "bytes": 2491
+  },
+  {
+   "file": "F122.md",
+   "title": "F122 gate 全量执行产物与机械失败分型——artifact store＋failure taxonomy（2026-11-20）",
+   "sha256": "9437d0b8b4062fabd29060c41d9bf4489f4223cba644f0ddb5c828cad8f34693",
+   "bytes": 3755
+  },
+  {
+   "file": "F123.md",
+   "title": "F123 verify/review 登记语法预检＋集成基座注入（2026-11-20）",
+   "sha256": "267fe61d67d38ef80e8eedd6030cdab831321a22f6891c3250e3e86cf44b6f9e",
+   "bytes": 3726
+  },
+  {
+   "file": "F124.md",
+   "title": "F124 task_wait 受控等待登记——运行中任务的 waiting_on 依赖（2026-11-20）",
+   "sha256": "9fa92cfc408a5ae44e81d8c257c994f872fba9f063225d1017499f91207241c9",
+   "bytes": 4083
+  },
+  {
+   "file": "F125.md",
+   "title": "F125 诊断通知引用优先与产物观测（2026-11-20）",
+   "sha256": "c509d12a4fb6625df12402b0163eb355e09c52cbcd59ce430fea39b30243496d",
+   "bytes": 3283
+  },
+  {
+   "file": "F126.md",
+   "title": "F126 项目级 verify 预算画像——verify-profiles.json 服务侧配置（2026-11-20）",
+   "sha256": "27b6d3ca16324ce0209af114307d6a6ef833eb91870a955aff9a92f99407a3ce",
+   "bytes": 4831
+  },
+  {
+   "file": "F127.md",
+   "title": "F127 board TUI 明细页状态僵死——明细永久缓存退役，三路取新（2026-11-20）",
+   "sha256": "4527a5843bceb459c6c70e96453ef314e9258e23ee2f202a1993d44b7177763d",
+   "bytes": 1980
+  },
+  {
+   "file": "F128.md",
+   "title": "F128 v2 契约表征基线——v3 重写 P0-T1 golden 与信封 fixture（2026-11-20）",
+   "sha256": "c3ca0c5c88ddc7f303ef4518d7f0da76c0101643280987789c7450c2270e4f7f",
+   "bytes": 2401
+  },
+  {
+   "file": "F129.md",
+   "title": "F129 worktree 落位校验——创建拦截＋存量巡检（2026-11-21，ag-cdc785）",
+   "sha256": "4dd1dae40534785df6ad37afcd4fc427e75da7cd74ca7e15ad7f5cec12a0324d",
+   "bytes": 2223
+  },
+  {
+   "file": "F130.md",
+   "title": "F130 verify_infra 宽限兜底——dispatcher 失效自动重排恰一次、再败 blocked（2026-11-23，ag-8c583e）",
+   "sha256": "a3a15323c04464b3add3ab36d33748bdf7b9f7b5b712c723fd3aa80984e72411",
+   "bytes": 2883
+  },
+  {
+   "file": "F131.md",
+   "title": "F131 board TUI 两处交互缺口——L tail 持续跟随＋z/Z 会话块折叠（2026-11-23）",
+   "sha256": "a249ef64e73acc1688e76da77c5aa9797774f6960faa21132984035ecab898a3",
+   "bytes": 1937
+  },
+  {
+   "file": "F132.md",
+   "title": "F132 board TUI 键位调整——l 改 tail、Enter 专明细（2026-11-23，用户裁定）",
+   "sha256": "7326726948c071dcd7f0bd218a3af45b793aaf0cadeee9c9169ec4c5fb7eef2b",
+   "bytes": 1077
+  },
+  {
+   "file": "F133.md",
+   "title": "F133 board TUI L 键退役——l 专 tail（2026-11-23，用户裁定；取代 F132② 的「L 保留同义」）",
+   "sha256": "5af3ce88b7da395685fab44ec909eb6b4024381d9f4900f316d174a763adca82",
+   "bytes": 1011
+  },
+  {
+   "file": "F162.md",
+   "title": "F162 v3 故障注入与差分设施——P0-T2 测试支撑库（2026-11-20）",
+   "sha256": "583da56d8a23596353f2f363de6e462d12d01d504d0b83389eca34d63f78278b",
+   "bytes": 3367
+  },
+  {
+   "file": "F163.md",
+   "title": "F163 v3 Contract Catalog——单源工具目录/DTO 校验/错误模型（2026-11-20）",
+   "sha256": "1f2145591c51328bd9486ad29361f01dbb52328d9aaa6aeb74d0a857db5d7d6e",
+   "bytes": 4356
+  },
+  {
+   "file": "F164.md",
+   "title": "F164 v3 domain 层——实体、状态机与 DeliveryPolicy（2026-11-20）",
+   "sha256": "88b435a2654fa04bf32fd0aebd894996c34741fc0b438696cf340b1e92777824",
+   "bytes": 3426
+  },
+  {
+   "file": "F165.md",
+   "title": "F165 v3 测试设施缺陷修复——T2b：tid 传导/GATE_HEALTH_KEYS 补全/usage 全键（2026-11-20）",
+   "sha256": "fcc59b2983718dcfe94fca47e8d89945c28e5b482c083fe53546585daad79830",
+   "bytes": 2357
+  },
+  {
+   "file": "F166.md",
+   "title": "F166 v3 SQLite 存储 core——P2-T6 schema/UoW/仓库（2026-11-20）",
+   "sha256": "bb95591caec51df277da9c7abe96685ea4b241b38fdccdea5a7da7ea9d5395e6",
+   "bytes": 6306
+  },
+  {
+   "file": "F134.md",
+   "title": "F134 v3 message/outbox 应用服务——P2-T7 receipt/cursor/lease（2026-11-20）",
+   "sha256": "8d43063d07d11647d6b6bb3a23023f145271a6c57a526d79ea6ddc76eddda1b9",
+   "bytes": 3906
+  },
+  {
+   "file": "F135.md",
+   "title": "F135 v3 task 应用服务——P3-T8 生命周期平移（2026-11-20）",
+   "sha256": "84009a6d93165de1fd005dc438cfd2774810042938307bed21ef83d5d6689598",
+   "bytes": 7751
+  },
+  {
+   "file": "F136.md",
+   "title": "F136 v3 verify/review 门执行体——P3-T9a：探针/分类/双顶/门审/集成复跑/artifact/崩溃窗（2026-11-20）",
+   "sha256": "27cb42a8f514b03daf3d4501bfd6417e6788f2ed9a4a85fcf73a883c01aad726",
+   "bytes": 6869
+  },
+  {
+   "file": "F137.md",
+   "title": "F137 v3 交付执行体——P3-T9b：ff-only/managed CAS/external/out_of_band/幻影守卫（2026-11-20）",
+   "sha256": "6abd36477a9d92c2a207cb6251d9f0221cd876fa8144e0b3b9e50532928777f5",
+   "bytes": 9583
+  },
+  {
+   "file": "F138.md",
+   "title": "F138 v3 health/auth 应用服务——P3-T10：牌面/血统/换号绑定/判僵/升级拍人（2026-11-21）",
+   "sha256": "43a0b0a8a7fb7f92df47d1f07d114c9880a0cda92f99de332efc8b0b33c74f1a",
+   "bytes": 10857
+  },
+  {
+   "file": "F139.md",
+   "title": "F139 v3 legacy 迁移器——P4-T11：快照/消息/事件/凭据/游标/配置（2026-11-21）",
+   "sha256": "47a2ff88085b0c72cda332e0593d8d542ad8f0dfc544ac99b8f95e83423e0379",
+   "bytes": 7950
+  },
+  {
+   "file": "F140.md",
+   "title": "F140 v3 切换/导出/备份 CLI——P4-T12：export/backup/migrate/switch/rollback（2026-11-21）",
+   "sha256": "9a41cb4a1dbbf3692701ae01fcb8c93c292b2aaac8880f5a44dce0693ed93d4a",
+   "bytes": 7877
+  },
+  {
+   "file": "F141.md",
+   "title": "F141 v3 v2 适配层——P1-T5：扁平↔nested/正名/响应形状/错误/时间五向翻译（2026-11-21）",
+   "sha256": "f35931dc231365d8519b94b7d1fdc94465cade1a8520dd73ac16299a32daebd8",
+   "bytes": 4271
+  },
+  {
+   "file": "F142.md",
+   "title": "F142 v3 服务器组装与传输——P4-T13a：compose 装配＋/v3＋legacy 路由＋MCP 壳＋service.json（2026-11-21）",
+   "sha256": "24b3504b16e1ef8ef9f8f90776f4adf0239127a3ab3564cca7a47ea4e04c2ac7",
+   "bytes": 8000
+  },
+  {
+   "file": "F143.md",
+   "title": "F143 v2/v3 stub 等价 e2e 差分器——P4-T13b：同序列差分＋差异分类＋崩溃恢复＋信封三形态（2026-11-21）",
+   "sha256": "50e5380ded08229dd0b4d6c08ddc80fa3731d2fe4e560a952fb93c9e51d14cd4",
+   "bytes": 5221
+  },
+  {
+   "file": "F144.md",
+   "title": "F144 v3 等价对齐修复——P4-T13c：board 明细全形状/worker reinject 重建/门车道审计/通知覆盖缺口（2026-11-21）",
+   "sha256": "e486d0c2ce4a7ec0c702fa391529d0d3aebb079c0bf69b86efa640e64c04f7e2",
+   "bytes": 4633
+  },
+  {
+   "file": "F145.md",
+   "title": "F145 v3 timer 服务——P5-T14：契约/权限/寻址/扫描/触发事务/竞态/端点/观测（2026-11-21）",
+   "sha256": "65e35c75a91ce745af373a7140d80708f19f0c753d5a0214c30bb90a7eab6f90",
+   "bytes": 6797
+  },
+  {
+   "file": "F147.md",
+   "title": "F147 v3 GitStore Phase 0/1——Git 记账垂直切片：bare journal/UoW overlay＋CAS/幂等/重放校验/谓词白名单（2026-11-21）",
+   "sha256": "425a0f287f96a909fc839d6639c6598f6639ef536393c66caa2256076b64bd24",
+   "bytes": 6490
+  },
+  {
+   "file": "F149.md",
+   "title": "F149 GitStore Phase 1 后端差分——backend-neutral 测试基底＋SQLite-v3↔GitStore 严格差分（2026-11-21，ag-6aba70）",
+   "sha256": "0bb7e8ed9dc1fa148b4903cb6b2c0aa73678914ad6cff33dc408ab8a619e869b",
+   "bytes": 2536
+  },
+  {
+   "file": "F150.md",
+   "title": "F150 GitStore Phase 2 timer 仓库面——objects/timers 版本族＋九仓库方法＋TimerService Git 后端移植（2026-11-21，ag-e657e8）",
+   "sha256": "a3a453d75030d9b81d9606d493ff8f537b15a75e8b0c42f8257cc9201d2fac3e",
+   "bytes": 4089
+  },
+  {
+   "file": "F151.md",
+   "title": "F151 GitStore Phase 2 凭据生命周期——secret 外置＋tombstone＋AuthService Git 后端移植（2026-11-21，ag-81636e）",
+   "sha256": "31bbc64d04ae52765bdc185552081fb72390d7262b56491d42a822880ef73bb4",
+   "bytes": 5330
+  },
+  {
+   "file": "F155.md",
+   "title": "F155 GitStore Phase 3 V3Stack 后端选择与 Git 全栈生命周期（2026-11-21，ag-da5bd5）",
+   "sha256": "d77039c068839e2855658ceb2426741d7df981661a95eb5dcbf56a81fbebd8f9",
+   "bytes": 4869
+  },
+  {
+   "file": "F156.md",
+   "title": "F156 GitStore Phase 3 legacy 迁移——v2 home 导入 Git 目标（2026-11-21，ag-76a7cf）",
+   "sha256": "3182b8245286694f939fdd367fcdf55556cfc90d24259243ae8d4548d5809fb5",
+   "bytes": 6123
+  },
+  {
+   "file": "F159.md",
+   "title": "F159 107 部署验证观察项修复——插件两形读牌＋缺 project_dir 跳钉支（2026-11-22，ag-f7e366）",
+   "sha256": "b547a2781949cff8e098eda21ce8bad77f8564498f67490547764b52c12ba69f",
+   "bytes": 2397
+  },
+  {
+   "file": "F160.md",
+   "title": "F160 僵死恢复梯子补全——自检产出锚＋nudge 后零产出自动重派兜底（2026-11-22，ag-3c4a56）",
+   "sha256": "dcc7fc60fbf2b771c3e7c5d95be7ceb0c244733ccbd12df97c1f496783d385e7",
+   "bytes": 10869
+  },
+  {
+   "file": "F161.md",
+   "title": "F161 agora CLI 两形读牌残差收口——JSON 形非串/空 token 值带因拒（2026-11-23，ag-7dcc15）",
+   "sha256": "d41598293e68e5ee068a02a08054a9e2826e66ca06144d006163a952e229a2d8",
+   "bytes": 2355
+  },
+  {
+   "file": "F167.md",
+   "title": "F167 v3 message_post 链边授权恢复——非 done/peer kind 跨链 400（2026-11-24，ag-1b9ba3）",
+   "sha256": "6867014557ae53b038403cdc05377cd39bcef12951265fe7c035aa2f631c9de6",
+   "bytes": 2382
+  },
+  {
+   "file": "F168.md",
+   "title": "F168 board_tui 轮询自愈——daemon 重启换端口不僵死（2026-11-24，ag-73b881）",
+   "sha256": "933c839551f4ce6055225d9a9f9ca22515c562b6600f4c0a7f964c45622c34dd",
+   "bytes": 2346
+  },
+  {
+   "file": "F170.md",
+   "title": "F170 board_tui tail 取数面重做——session_part 主读＋内联兜底＋时间前缀（2026-11-24，用户裁定）",
+   "sha256": "bc31feacbc568bbd198623824d70bc6863706a3820eaadb64ea8bec1c003c043",
+   "bytes": 2478
+  },
+  {
+   "file": "F171.md",
+   "title": "F171 终态邮件人话化——邮件面单飞渲染（2026-11-24，ag-00d26c）",
+   "sha256": "113b2e593e4169654abe9e6da0cf45e1130385064ce302a2559b22a15a0a49bb",
+   "bytes": 4800
+  },
+  {
+   "file": "F172.md",
+   "title": "F172 BOOT peer 写法引导＋dispatcher 账本检索纪律（2026-11-26，用户裁定）",
+   "sha256": "e58fce35e1f1ed3ce485c1889d5c4ca60657e76919bfe5821e19436831a3cca2",
+   "bytes": 2584
+  },
+  {
+   "file": "F173.md",
+   "title": "F173 peer 留言类型化＋认领撞车回执（2026-11-27，ag-7fb3af A 面）",
+   "sha256": "7abc38c094e77d1b11a35de3d7f8228578610efa3303c5f229f50ee746f001c1",
+   "bytes": 2749
+  },
+  {
+   "file": "F173-2.md",
+   "title": "F173 peer 留言板类型化＋认领撞车回执（2026-11-27，用户裁定）",
+   "sha256": "e1a9b639b7ba23953adee99ae695d25693c5981482616b4dfb9b6eba5b511c4d",
+   "bytes": 2767
+  },
+  {
+   "file": "F174.md",
+   "title": "F174 no-op 申报自动归档（2026-11-27，用户裁定）",
+   "sha256": "306f6bdd3e91006dadbd2153a9e87c1ea999f6c2b6bee0f6abe189936efdb70c",
+   "bytes": 2891
+  },
+  {
+   "file": "F175.md",
+   "title": "F175 verify 提案机械预检（2026-11-27，用户裁定）",
+   "sha256": "e785ba072a0853cf4c6aaabd35b7e8d40c217e6fab3409165fc015bbbf6453ca",
+   "bytes": 3158
+  },
+  {
+   "file": "F177.md",
+   "title": "F177 board_tui 矮窗守卫——终端高度 ≤2 不再 addnwstr ERR 崩溃（2026-11-27，ag-6365e2）",
+   "sha256": "5e80a1d1f4356bd5e34a866102e0c30a15e5fe3ce1888c512ff0c956cf58cce8",
+   "bytes": 2116
+  },
+  {
+   "file": "F178.md",
+   "title": "F178 board_tui 全屏页拍平——tail 页内嵌换行不再 addnwstr ERR 崩溃（2026-11-27，ag-68cb5c）",
+   "sha256": "4070d856e14a51657ecfc69d157b26128087d8a6a80586a62d44752518c7e8c2",
+   "bytes": 2917
+  },
+  {
+   "file": "F176.md",
+   "title": "F176 插件判定核心显式化＋拒绝审计上报（2026-11-27，用户裁定）",
+   "sha256": "34c788f4d3d95770784b510edf3ffca3e3f727796840f30606e2fbce41b33f9d",
+   "bytes": 4505
+  },
+  {
+   "file": "F180.md",
+   "title": "F180 wiki_write 追加面＋CAS——服务端原子 append 与实况哈希（2026-11-28，ag-22567b）",
+   "sha256": "3b41d98145113dd5f29f60280d5b4b594bcca2aa91a77d3047928e8823997c07",
+   "bytes": 3652
+  },
+  {
+   "file": "F182.md",
+   "title": "F182 dsh worker shim 产品化＋容器配方（2026-11-28，ag-2e75a4）",
+   "sha256": "d46be1d59883799eeb1182e932b88edec1441268a9e577ccd3b3ac795fc73eb9",
+   "bytes": 4714
+  },
+  {
+   "file": "F184.md",
+   "title": "F184 dsh 服务侧集成——access/dsh.py 适配器＋dispatch 分流＋全链 e2e（2026-11-28，ag-c38a4e）",
+   "sha256": "1be670253cbda35455c8339e89eca51cd592e6aae683a3d46be76871c4d57028",
+   "bytes": 9103
+  },
+  {
+   "file": "F188.md",
+   "title": "F188 board_tui 单列窗守卫——宽度 1 不再 addnwstr ERR 崩溃（2026-11-28，ag-55a72d）",
+   "sha256": "cac628050facda89009264de5b3cdbbacde1167a5fc0d935c9e5bcc17b58436e",
+   "bytes": 1846
+  },
+  {
+   "file": "F187.md",
+   "title": "F187 dsh worker git 面收口——gitdir 同路径 rw 挂载＋镜像补 git＋生产真形态 e2e（2026-11-28，ag-710e8a）",
+   "sha256": "98646c20fecb45e143fab737a576990e1f8b5f50df34fb39b0d4b0e3cf976169",
+   "bytes": 6159
+  },
+  {
+   "file": "F189.md",
+   "title": "F189 pi worker shim 产品化＋容器配方（2026-11-28，ag-f09d58）",
+   "sha256": "fcd6566b2016960e590e4e4cc56ad5c2a144efc81a21e420098328b81533079a",
+   "bytes": 9133
+  },
+  {
+   "file": "F190.md",
+   "title": "F190 agorad 轻量 marks 面——与账本规模脱钩的非终态两字段投影（2026-11-28，ag-84eecd）",
+   "sha256": "d025841b71659434092bc2763e6c8ce012cd3c0877a4e123b93629e35e4b9b50",
+   "bytes": 3654
+  },
+  {
+   "file": "F191.md",
+   "title": "F191 pi 服务侧集成——access/pi.py 适配器＋harness=pi 双代接线＋dockerized 全链 e2e（2026-11-28，ag-ee680c）",
+   "sha256": "51453920e07ba324a8f505ce1a5697d72a2fecf3f219e87303d7f11a35ab6e65",
+   "bytes": 10170
+  },
+  {
+   "file": "F192.md",
+   "title": "F192 agents-agora 1.0 更名＋README 重定位（2026-11-29，ag-546e6a）",
+   "sha256": "25d5d7a68698b708b56b7eed5d91b98ad16ff1a628db96d8101591b43d45f197",
+   "bytes": 3922
+  }
+ ]
+}

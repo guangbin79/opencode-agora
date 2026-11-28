@@ -1493,6 +1493,41 @@ class TestReqId(TestCoreTask):
             self.svc.create("g", "/repo", None, self.root, req_id="REQ-7")
         self.assertIn("req_id", str(cm.exception))
 
+    def entries_repo(self, files, single=None):  # Req: F193 新形态仓
+        repo = self.tmp / "repo-e"
+        (repo / "docs" / "reqs" / "entries").mkdir(parents=True)
+        for name, text in files.items():
+            (repo / "docs" / "reqs" / "entries" / name).write_text(text)
+        if single is not None:
+            (repo / "docs" / "reqs" / "opencode-agora.md").write_text(single)
+        return str(repo)
+
+    def test_seed_scans_entries_dir_new_form(self):  # Req: F193
+        # 新形态：无单文件台账，号由 entries/ 文件名承载——同号在案拒、max+1 放行
+        repo = self.entries_repo({"F33.md": "### F33 x\n"})
+        with self.assertRaises(Rejected) as cm:
+            self.svc.create("g", repo, None, self.root, req_id="F33")
+        self.assertIn("已在案", str(cm.exception))
+        t = self.svc.create("g", repo, None, self.root, req_id="F34")
+        self.assertEqual(self.state.get(t)["req_id"], "F34")
+
+    def test_seed_union_entries_and_legacy_text(self):  # Req: F193
+        # 并集口径：entries/ 文件号（F40）压过单文件文本号（F33）
+        repo = self.entries_repo({"F40.md": "### F40 x\n"},
+                                 single="### F33 y\n")
+        with self.assertRaises(Rejected) as cm:
+            self.svc.create("g", repo, None, self.root, req_id="F34")
+        self.assertIn("F40", str(cm.exception))  # 报因含现存最大 F40
+        t = self.svc.create("g", repo, None, self.root, req_id="F41")
+        self.assertEqual(self.state.get(t)["req_id"], "F41")
+
+    def test_seed_ignores_suffix_and_non_md(self):  # Req: F193
+        # 重复号后缀（F35-2）/非 md/非 F 形态文件不入种子——种子仍 F33
+        repo = self.entries_repo({"F33.md": "### F33 x\n", "F35-2.md": "x\n",
+                                  "F9.txt": "x", "ag-zz.md": "x\n"})
+        t = self.svc.create("g", repo, None, self.root, req_id="F34")
+        self.assertEqual(self.state.get(t)["req_id"], "F34")
+
     def test_non_canonical_spelling_is_same_number(self):  # Req: F34
         # 尾换行/前导零/Unicode 数字：数值判重同号（round-1 评审实证串判重漏放）
         repo = self.req_repo("### F33 x\n")

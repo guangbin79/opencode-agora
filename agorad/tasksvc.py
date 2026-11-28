@@ -44,6 +44,7 @@ _FROZEN = frozenset({"cancelled", "closed", "merged"})    # cancel 不触碰（m
 _WAIT_DONE = frozenset({"merged", "closed", "cancelled", "blocked"})  # F124 解析终态集
 _TERMINAL_NOTIFY = frozenset({"merged", "closed", "blocked", "cancelled"})
 _REQ_DOC = pathlib.Path("docs") / "reqs" / "opencode-agora.md"
+_REQ_ENTRIES = pathlib.Path("docs") / "reqs" / "entries"  # Req: F193
 _REQ_ID_RE = re.compile(r"F[0-9]+")
 _REQ_NUM_RE = re.compile(r"F(\d+)")
 _MODEL_RE = re.compile(r"[\w.-]+/[\w.-]+")
@@ -120,6 +121,25 @@ class Notifier(typing.Protocol):
 
 class _GuardConflict(ContractError):
     """dispatch UoW 内卫兵拒（身份/复核）——回滚后补审计行再抛。"""
+
+
+def _req_seed(project_dir):
+    """F34/F193 种子＝扫台账现存最大 F<n>：entries/F*.md 文件名（每条目
+    一文件形态，并行追加零竞速）与单文件文本扫取并集（旧形态仓/迁移过渡
+    态兜底）；缺面视 0。"""
+    nums = []
+    try:
+        nums += [int(p.stem[1:]) for p in
+                 (pathlib.Path(project_dir) / _REQ_ENTRIES).iterdir()
+                 if p.suffix == ".md" and _REQ_ID_RE.fullmatch(p.stem)]
+    except (OSError, TypeError):
+        pass
+    try:
+        text = (pathlib.Path(project_dir) / _REQ_DOC).read_text(
+            encoding="utf-8")
+    except (OSError, UnicodeDecodeError, TypeError):
+        text = ""
+    return max(nums + [int(n) for n in _REQ_NUM_RE.findall(text)], default=0)
 
 
 class TaskService:
@@ -1119,12 +1139,7 @@ class TaskService:
             if x.req_id and int(x.req_id[1:]) == num:
                 self._reject(tid, sid, "conflict",
                              f"req_id {req_id} 已发放（任务 {x.id}）")
-        try:
-            text = (pathlib.Path(project_dir) / _REQ_DOC).read_text(
-                encoding="utf-8")
-        except (OSError, UnicodeDecodeError, TypeError):
-            text = ""
-        seed = max((int(n) for n in _REQ_NUM_RE.findall(text)), default=0)
+        seed = _req_seed(project_dir)
         if num <= seed:
             self._reject(tid, sid, "conflict",
                          f"req_id {req_id} 已在案（docs/reqs 现存最大 F{seed}）")
