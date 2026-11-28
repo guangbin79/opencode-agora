@@ -52,10 +52,11 @@ class PyprojectContractTest(unittest.TestCase):
             '"share/opencode-agora"',
             '"share/opencode-agora/agora-plugin"',
             '"share/opencode-agora/agora-plugin/core"',
+            '"share/opencode-agora/agora-plugin/tests"',
             '"share/opencode-agora/skills/agora-dispatch"',
             '"share/opencode-agora/skills/agora-ops"',
         ):
-            self.assertIn(f"{key} =", self.text)  # Req: F31；core 键 Req: F176
+            self.assertIn(f"{key} =", self.text)  # Req: F31；core 键 Req: F176；tests 键 Req: F207 re-done
 
     def test_plugin_data_files_match_repo(self):  # Req: F176
         """数据面清单↔仓内非测试 ts 盘点同步锁（防排除规则漂移静默漏装——
@@ -66,6 +67,19 @@ class PyprojectContractTest(unittest.TestCase):
             for p in REPO.glob("agora-plugin/**/*.ts")
             if not p.name.endswith(".test.ts"))
         self.assertEqual(listed, on_disk)
+
+    def test_manifest_in_covers_pruned_data_files(self):  # Req: F207
+        """MANIFEST.in prune 目录内 pyproject 已列数据件必须有回加 include
+        （F31 sdist 与 pyproject 数据面同源——源码分发可离线重装；F207
+        re-done round1 单面补录实证：pyproject 补列而 prune 未回加＝sdist
+        缺件，文本级 F176 锁盲区）。"""
+        listed = re.findall(r'"(agora-plugin/[^"\n]+\.ts)"', self.text)
+        mf = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
+        for pruned in re.findall(r"^prune (\S+)", mf, re.M):
+            prefix = pruned.rstrip("/") + "/"
+            for path in listed:
+                if path.startswith(prefix):
+                    self.assertIn(f"include {path}", mf, path)
 
     def test_version_attr(self):
         self.assertIn('attr = "agorad.main._VERSION"', self.text)

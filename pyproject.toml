@@ -40,5 +40,6 @@ include = ["agorad*"]
     "agora-plugin/core/inject.ts",
     "agora-plugin/core/lift.ts",
 ]
+"share/opencode-agora/agora-plugin/tests" = ["agora-plugin/tests/httpstub.ts"]  # Req: F207 re-done：F194 新增件清单补录（派发方裁定随本单走，防 F176 同步锁弹回）
 "share/opencode-agora/skills/agora-dispatch" = ["skills/agora-dispatch/SKILL.md"]
 "share/opencode-agora/skills/agora-ops" = ["skills/agora-ops/SKILL.md"]

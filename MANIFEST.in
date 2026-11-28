@@ -5,4 +5,5 @@ recursive-include agora-plugin *.ts
 exclude agora-plugin/*.test.ts
 exclude agora-plugin/core/*.test.ts
 prune agora-plugin/tests
+include agora-plugin/tests/httpstub.ts
 recursive-include skills *
