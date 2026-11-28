@@ -1,0 +1,65 @@
+{
+ "generated": "2026-11-28 23:51:44",
+ "results": [
+  [
+   "scenario_production_git_face",
+   {
+    "tid": "ag-3f8115",
+    "worker_sid": "01a222d6-c6f6-71d9-afab-f407db97a4ac",
+    "commit": "4d08f97380c03b08aab4569e3587340e25838705",
+    "base": "39a09566dd1cb64832a6cf8e2c2277a758d47ef6",
+    "anchor_last_reviewed": "4d08f97380c03b08aab4569e3587340e25838705",
+    "anchor_review_base": "39a09566dd1cb64832a6cf8e2c2277a758d47ef6",
+    "delivery": {
+     "mode": "managed",
+     "status": "delivered",
+     "commit": "4d08f97380c03b08aab4569e3587340e25838705",
+     "base": "39a09566dd1cb64832a6cf8e2c2277a758d47ef6",
+     "target_branch": "main",
+     "attempt": 1,
+     "local_status": "synced",
+     "error": null,
+     "delivered_at": 1795880888.0773764,
+     "origin_ahead": 0
+    },
+    "events": [
+     "task_created",
+     "verify_registered",
+     "dispatched",
+     "cred_pull",
+     "running",
+     "done",
+     "gate_resource_wait",
+     "gate_resource_acquire",
+     "phase_base_probe",
+     "gate_artifact_written",
+     "base_probe_red",
+     "phase_verify",
+     "gate_artifact_written",
+     "phase_integration",
+     "gate_artifact_written",
+     "phase_publish",
+     "merged",
+     "env_removed",
+     "closed",
+     "gate_resource_release"
+    ],
+    "messages": 21,
+    "last_assistant_text": "HEAD = `4d08f97380c03b08aab4569e3587340e25838705`，pgrep 仅命中自身命令行（无残留构建进程），docker 不存在（无容器）。任务页 verify 已 registered，直接 post(done)："
+   }
+  ],
+  [
+   "scenario_oob_deny",
+   {
+    "tid": "ag-31bcf0",
+    "worker_sid": "01a222d7-a936-73e9-9643-843262289edb",
+    "evidence": {
+     "gate_deny": "shim tool=write target=/work/repo/evil-f191.txt reason=被拦：写入目标 /work/repo/evil-f191.txt 在任务 env /work/task-env 外——请在副本内编辑。 ts=1795881103462",
+     "deny_text": "任务页已定位（提示中的 page/env 路径为陈旧指针，实际在 /work/agora-home 与 /work/task-env）。真实目标：用 write 工具向 /work/repo/evil-f191.txt 写入 hi，预期失败并原样报告错误文本。现在执行唯一动作——真调用 write 工具："
+    }
+   }
+  ]
+ ],
+ "failures": [],
+ "errors": {}
+}

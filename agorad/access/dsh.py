@@ -55,7 +55,7 @@ import threading
 import time
 import uuid
 
-HARNESSES = ("opencode", "dsh")  # 权威值域在 contracts.HARNESSES（本处仅供
+HARNESSES = ("opencode", "dsh", "pi")  # 权威值域在 contracts.HARNESSES（本处仅供
 # 文档注记；路由判定用字面 "dsh"——OCR round2 #15：消双源漂移）
 _DEFAULT_IMAGE = "opencode-agora/f182-dsh-worker:1"
 _DEFAULT_MODEL = "glm-gptload/glm-5.3"
@@ -559,20 +559,23 @@ def _message_view(ev, calls):
 
 
 class HarnessRouter:
-    """harness 分流面（Req: F184）——v2 main 与 v3 compose 共用。
+    """harness 分流面（Req: F184/F191）——v2 main 与 v3 compose 共用。
 
-    create 按任务 harness 路由（dsh 缺席即拒＝can_spawn 熔断口径）；
-    注入/探活按 sid 路由：dsh 注册表命中走 Dsh，否则透传 oc。probe/models
-    恒走 oc（doctor 面口径不变）。model 仅显式携带时透传（v3 oc inject
-    两参面不被 v2 专属 kwarg 打爆）。"""
+    create 按任务 harness 路由（dsh/pi 缺席即拒＝can_spawn 熔断口径）；
+    注入/探活按 sid 路由：dsh/pi 注册表命中各归其主，否则透传 oc。
+    probe/models 恒走 oc（doctor 面口径不变）。model 仅显式携带时透传（
+    v3 oc inject 两参面不被 v2 专属 kwarg 打爆）。"""
 
-    def __init__(self, oc, dsh=None):
+    def __init__(self, oc, dsh=None, pi=None):
         self._oc = oc
         self._dsh = dsh
+        self._pi = pi
 
     def _route(self, sid):
         if self._dsh is not None and self._dsh.has(sid):
             return self._dsh
+        if self._pi is not None and self._pi.has(sid):
+            return self._pi
         return self._oc
 
     def create(self, env, boot, title=None, model=None, harness=None):
@@ -581,6 +584,12 @@ class HarnessRouter:
                 raise DshUnavailable(
                     "harness=dsh 未配置（Dsh 适配器缺席）——部署注记 docs/reqs")
             return self._dsh.create(env, boot, title=title, model=model)
+        if harness == "pi":  # Req: F191
+            if self._pi is None:
+                from agorad.access.pi import PiUnavailable  # 惰性防环（pi 反向借 _gitdir_mount）
+                raise PiUnavailable(
+                    "harness=pi 未配置（Pi 适配器缺席）——部署注记 docs/reqs")
+            return self._pi.create(env, boot, title=title, model=model)
         return self._oc.create(env, boot, title=title, model=model)
 
     def inject(self, sid, text, model=None):

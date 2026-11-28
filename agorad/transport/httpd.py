@@ -562,7 +562,7 @@ class _Handler(BaseHTTPRequestHandler):
         否则 404；无牌调用放行（server 仅绑 127.0.0.1＝回环单用户 plaza 信任
         模型，与既有 localhost 面同口径）；每请求一行审计，防噪归插件侧节流。
         ag-af96bb①：携有效 root 牌改走签发/拉取面（每窗口独立派发牌）。
-        Req: F184：dsh 任务 env_dir 回 worker 视角容器挂载位
+        Req: F184/F191：dsh/pi 任务 env_dir 回 worker 视角容器挂载位
         /work/task-env（shim 判定链比对的路径域——主机路径容器内不可见，
         照发＝写闸恒拒）。"""
         root = self.app.auth.identify(self.headers.get("X-Agora-Token", ""))
@@ -579,8 +579,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not tok:
             return self._json(404, {"error": "no cred for sid"})
         env_dir = ("/work/task-env"
-                   if (hit[1].get("harness") or "opencode") == "dsh"
-                   else hit[1]["env_dir"])  # Req: F184
+                   if (hit[1].get("harness") or "opencode") in ("dsh", "pi")
+                   else hit[1]["env_dir"])  # Req: F184/F191
         # F27 等价性注释：此处返回 token 的信任边界与直读 $AGORA_HOME/tokens 凭据文件
         # 等价（单用户回环模型，本端点仅 127.0.0.1 可达）——未新增攻击面，勿过度加固。
         return self._json(200, {"tid": hit[0], "env_dir": env_dir,
@@ -613,8 +613,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "no cred for sid"})
             env_dir = (("/work/task-env"
                         if (hit and (hit[1].get("harness") or "opencode")
-                        == "dsh") else hit[1]["env_dir"] if hit else None)
-            )  # Req: F184 dsh 任务回容器挂载位
+                        in ("dsh", "pi")) else hit[1]["env_dir"] if hit else None)
+            )  # Req: F184/F191 容器化任务回容器挂载位
             return self._json(200, {"tid": hit[0] if hit else None,
                                     "env_dir": env_dir,
                                     "token": tok, "role": ident[1]})

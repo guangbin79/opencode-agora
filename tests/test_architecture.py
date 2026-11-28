@@ -65,7 +65,10 @@ def assert_only(file, may_import=()):
 
 class TestLayering(unittest.TestCase):
     def test_import_direction(self):  # Req: F2
-        assert_pkg_imports("agorad/access", allowed_local=[])          # 仅 stdlib
+        # Req: F191：access 内互导放行（pi 复用 dsh 的 _gitdir_mount 禁拷贝/
+        # HarnessRouter 惰性借 PiUnavailable）——分层不变量仍成立：access
+        # 恒为叶子（禁 import core/transport/main），仅同包组合。
+        assert_pkg_imports("agorad/access", allowed_local=["agorad.access"])
         assert_pkg_imports("agorad/core", allowed_local=[])            # 仅 stdlib（依赖注入）
         assert_pkg_imports("agorad/transport", allowed_local=["agorad.core"])
         assert_only("agorad/main.py",

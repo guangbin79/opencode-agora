@@ -412,11 +412,12 @@ class TaskService:
         boot = (f"[agora] {tid}: {t.title}\nenv: {env}\n"
                 f"page: wiki/tasks/{tid}.md\ngoal: {t.goal}")
         try:
-            # Req: F184 harness 分流：仅 dsh 走带 harness 面（opencode 路径
-            # 逐字不动——oc 注入桩零 churn）；路由归 HarnessRouter（compose）。
-            if (t.harness or "opencode") == "dsh":
+            # Req: F184/F191 harness 分流：非 opencode 走带 harness 面（
+            # opencode 路径逐字不动——oc 注入桩零 churn）；路由归 HarnessRouter（compose）。
+            hs = t.harness or "opencode"
+            if hs != "opencode":
                 wsid = self._oc.create(env, boot, title=f"{tid}: {t.title}",
-                                       model=t.model, harness="dsh")
+                                       model=t.model, harness=hs)
             else:
                 wsid = self._oc.create(env, boot, title=f"{tid}: {t.title}",
                                        model=t.model)

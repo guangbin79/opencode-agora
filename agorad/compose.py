@@ -41,6 +41,7 @@ import time
 
 from agorad.access import anchors
 from agorad.access.dsh import Dsh, HarnessRouter  # Req: F184
+from agorad.access.pi import Pi  # Req: F191
 from agorad.authsvc import ROOT_SID, AuthService
 from agorad.contracts import ContractError
 from agorad.core.peer import TAGS as _PEER_TAGS, claim_path, parse_tag  # Req: F173
@@ -431,10 +432,12 @@ class Recover:
                     f"env: {t.env_dir}\n"
                     "contract: 会话曾死亡已重建——先 check_mail 补拉断点上下文，"
                     "继续任务页目标；结论经 post(done) 回填")
-            # Req: F184 harness 分流（dsh 重建走 dsh 面；oc 形参零 churn）
-            if (t.harness or "opencode") == "dsh":
+            # Req: F184/F191 harness 分流（非 opencode 重建走带 harness 面；
+            # oc 形参零 churn）
+            hs = t.harness or "opencode"
+            if hs != "opencode":
                 wsid = self._oc.create(t.env_dir, boot, model=t.model,
-                                       harness="dsh")
+                                       harness=hs)
             else:
                 wsid = self._oc.create(t.env_dir, boot, model=t.model)
         except Exception:
@@ -510,7 +513,7 @@ class V3Stack:
                  verify_timeout=300, verify_ceiling=None, quick_max_files=3,
                  quick_max_lines=30, lock_wait_s=300.0, enforce=True,
                  backend="sqlite", verify_hygiene=None,
-                 dsh=None):  # Req: F184 dsh 适配器（缺省真装；测试可注桩）
+                 dsh=None, pi=None):  # Req: F184/F191 适配器（缺省真装；测试可注桩）
         self.home = str(home)
         self.oc, self.gitx, self.runner = oc, gitx, runner
         self.clock = clock or (lambda: epoch_ms(time.time()))
@@ -522,11 +525,12 @@ class V3Stack:
         self.storage = _select_storage(self.home, backend, injector)
         repo = SerialRepo(self.storage, self.write_lock)
         self.repo = repo
-        # Req: F184 harness 分流面：dispatch（tasksvc create）/health
+        # Req: F184/F191 harness 分流面：dispatch（tasksvc create）/health
         # （session/alive）/messaging（inject×3）经本面按 harness/sid 路由；
         # self.oc 保持原生 oc（doctor models/oc_version 面照旧）。
         self.dsh = dsh if dsh is not None else Dsh(home=self.home)
-        face = HarnessRouter(oc, self.dsh)
+        self.pi = pi if pi is not None else Pi(home=self.home)  # Req: F191
+        face = HarnessRouter(oc, self.dsh, self.pi)
         exporter = (exporter if exporter is not None
                     else MessageFileExporter(self.home))
         self.messaging = MessagingService(
@@ -672,11 +676,13 @@ class V3Stack:
         self._gate_q.put(None)
         if self._worker is not None:
             self._worker.join(timeout=5)
-        try:  # Req: F184 dsh 容器确定性收口（进程退出 fd 兜底之外，
-            # OCR round2 #4：in-process close/rebuild 路径不留活容器）
-            self.dsh.close()
-        except Exception:
-            pass
+        for adapter in (self.dsh, self.pi):  # Req: F184/F191 容器确定性
+            # 收口（进程退出 fd 兜底之外，OCR round2 #4：in-process close/
+            # rebuild 路径不留活容器）——逐适配器隔离：前者失败不吞后续
+            try:
+                adapter.close()
+            except Exception:
+                pass
         with self.write_lock:
             try:
                 self.storage.checkpoint_truncate()

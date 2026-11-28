@@ -194,9 +194,9 @@ class TaskService:
             self._reject(tid, sid, f"verify timeout 须为正整数秒（收到 {timeout!r}）")
         if model is not None and not _MODEL_RE.fullmatch(model):  # F55：坏格式 fail-fast（错名由 can_spawn 熔断暴露）
             self._reject(tid, sid, f"model 须为 providerID/modelID 形（收到 {model!r}）")
-        if harness is not None and harness not in ("opencode", "dsh"):  # Req: F184
+        if harness is not None and harness not in ("opencode", "dsh", "pi"):  # Req: F184/F191
             self._reject(tid, sid,
-                         f"harness 须为 opencode/dsh（收到 {harness!r}）")
+                         f"harness 须为 opencode/dsh/pi（收到 {harness!r}）")
         if deliverable is not None and deliverable not in ("out_of_band",
                                                            "external_branch"):
             # ag-af96bb② 白名单 fail-fast；Req: F94 扩 external_branch（报因两名全点名）
@@ -462,13 +462,14 @@ class TaskService:
             self._reject(tid, sid, "running 不可重派（session_replaced；"
                                    "stalled 可重派；仅 todo/blocked）")
         try:
-            # Req: F184 harness 分流：仅 dsh 走带 harness 面（opencode 路径
-            # 逐字不动——oc 桩零 churn）；路由归 HarnessRouter（main 装配）。
-            if (t.get("harness") or "opencode") == "dsh":
+            # Req: F184/F191 harness 分流：非 opencode 走带 harness 面（
+            # opencode 路径逐字不动——oc 桩零 churn）；路由归 HarnessRouter（main 装配）。
+            hs = t.get("harness") or "opencode"
+            if hs != "opencode":
                 wsid = self._oc.create(env, self._boot(tid, env, title=t.get("title")),
                                        title=f"{tid}: {t.get('title', tid)}",
                                        model=t.get("model"),
-                                       harness="dsh")  # F55：boot prompt 逐回合携
+                                       harness=hs)  # F55：boot prompt 逐回合携
             else:
                 wsid = self._oc.create(env, self._boot(tid, env, title=t.get("title")),
                                        title=f"{tid}: {t.get('title', tid)}",

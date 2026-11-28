@@ -115,7 +115,7 @@ class ToolSpec:
 
 
 DELIVERABLES = ("out_of_band", "external_branch")
-HARNESSES = ("opencode", "dsh")  # Req: F184 worker 宿主值域
+HARNESSES = ("opencode", "dsh", "pi")  # Req: F184/F191 worker 宿主值域
 POST_KINDS = ("note", "question", "answer", "done", "verify", "verify_reject",
               "peer")
 
