@@ -1,12 +1,19 @@
-# opencode-agora
+# agents-agora
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org)
-[![made for opencode v2](https://img.shields.io/badge/made%20for-opencode%20v2-6e7bff.svg)](https://opencode.ai)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Multi-agent delegation for [opencode](https://opencode.ai) v2. Installing it upgrades your main session into an **orchestration agent** — **the LLM plans, the machine verifies**. Each task runs in its own git worktree; only verified work gets merged.
+Multi-agent delegation for coding agents. Installing it upgrades your main session into an **orchestration agent** — **the LLM plans, the machine verifies**. Each task runs in its own git worktree; only verified work gets merged. Workers are ordinary coding-agent sessions, so repo conventions like AGENTS.md ride along inside each worker.
+
+One control plane, three harnesses:
+
+| Harness | Role | Worker form |
+|---|---|---|
+| [opencode](https://opencode.ai) v2 | native dispatch surface | local sessions |
+| dsh | containerized worker | docker, full chain: BOOT → credentials → gated work → in-container commit → done |
+| pi | containerized worker | docker, same full chain |
 
 ```text
 You:    "Fix the login bug in repoB. Run pytest -q, merge when green."
@@ -21,17 +28,17 @@ The difference in one line: **the LLM holds the steering wheel; the machine hold
 
 ## Quick Start
 
-Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), [bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies).
+Prerequisites: [opencode](https://opencode.ai) v2 (`curl -fsSL https://opencode.ai/v2/install | bash`), [bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`), `git`, `python3` ≥ 3.10 (stdlib only — zero pip dependencies). Dispatching dsh/pi harness tasks additionally needs docker plus the worker image (built from `dsh-shim/` / `pi-shim/`).
 
 ```bash
-git clone https://github.com/guangbin79/opencode-agora.git
-cd opencode-agora && ./install.sh
+git clone https://github.com/guangbin79/agents-agora.git
+cd agents-agora && ./install.sh
 ```
 
 From PyPI instead — equivalent install, no clone needed (the git route above stays as the source-code form):
 
 ```bash
-pipx install opencode-agora
+pipx install agents-agora
 agora-install
 ```
 
@@ -54,7 +61,7 @@ Standalone dashboard: `agora-board` (vi-motion TUI). Update path: `git pull && .
 |---|:---:|:---:|
 | Task-graph orchestrators (plan once, execute a static graph) | ✗ | ✓ |
 | Agent-swarm frameworks | ✓ | ✗ (agents self-report) |
-| **opencode-agora** | ✓ | ✓ |
+| **agents-agora** | ✓ | ✓ |
 
 Orchestration needs the model's flexibility — real intent surfaces mid-conversation, not in an upfront plan. Merge quality must not trust the agent — it has to run where the agent can't fake it. Most projects take one side; agora is built on the bet that you need both.
 
@@ -70,6 +77,7 @@ Two capabilities this control plane buys in practice:
 - A wrong `verify_cmd` at creation can stall a task — it fails safe: workers can't edit verify, so the worst case is a stuck task, never a bad merge
 - Your main session's context is the orchestration bottleneck — that's why `agora-board` exists: five-bucket state at a glance without spending conversation window
 - Every scheduling decision is a model call — if your work pre-decomposes into a clean static graph, a zero-token orchestrator is cheaper and more reproducible
+- Multi-harness container workers (dsh/pi) carry lifecycle weight: per-task worker homes inside the env (`.dsh-worker-home` / `.pi-worker-home`), docker images to build and keep git-fresh, and a model API key (`GLM_API_KEY`) riding the agorad process env
 
 ## How It Works
 
@@ -81,7 +89,7 @@ Human ──▶ Main session (skills: agora-dispatch / agora-dispatch-gate / ago
          state authority · verify gate · auto-merge · message routing
          crash recovery · audit ledger
               │
-         Per-task git worktrees (enforced isolation)
+         Per-task git worktrees (enforced isolation; workers = opencode sessions or dsh/pi containers)
 ```
 
 Task lifecycle: `create → dispatch → worker codes → verify (service-run) → auto-merge (ff-only) → closed`
@@ -146,7 +154,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 
 ## Comparison
 
-| | Manual multi-session | Swarm frameworks | opencode-agora |
+| | Manual multi-session | Swarm frameworks | agents-agora |
 |---|---|---|---|
 | Per-task isolation | you manage worktrees | varies | enforced (plugin gate + worktree per task) |
 | "Tests pass" means | agent says so | agent says so | service ran the command itself |
@@ -175,6 +183,8 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 | `$AGORA_HOME/.agora/email.json` | off | Stuck-task email alerts (`{"to","command"}`) |
 
 Note: `install.sh` seeds `AGORA_VERIFY_TIMEOUT=3600` into `$AGORA_HOME/.agora/agorad.env` — the code/README default is 300 (soft top notifies, never kills); the installer widens it because long-build repos measurably outgrow 300s.
+
+Note on the 1.0 rename: the package is `agents-agora`, but the default `AGORA_HOME` keeps its historical path `~/.opencode-agora-plaza` for compatibility — discovered uniformly through the `~/.agora-home` pointer written by the installer. 1.0 does not force a migration; set `AGORA_HOME` (or edit the pointer) only if you want a different home.
 
 ### Per-project verify budget profiles (F126)
 
@@ -214,6 +224,9 @@ Honest by design — what's machine-checked vs what's trusted:
 **How do I update?** `git pull && ./install.sh` — the plugin and service payloads are copies, so re-running the installer is required after pulling.
 
 **How do I uninstall?**
+
+If you installed from PyPI, run `pipx uninstall agents-agora` first; the residue below applies to both install routes.
+
 ```bash
 rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
        ~/.config/opencode/skills/agora-dispatch-gate \
@@ -226,7 +239,7 @@ rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch
 
 **Does it work without a review-loop?** Verify still gates everything, but `done` needs an anchor: without one, `done` is bounced back to the worker with instructions. Implement the [open standard](docs/review-loop.md) to unlock auto-merge.
 
-**Where does my code go?** Nowhere. agorad binds to localhost, workers are local opencode sessions, there is no telemetry, no cloud, no agora API keys. Whatever models your opencode uses, agora orchestrates them.
+**Where does my code go?** Nowhere. agorad binds to localhost, workers are local opencode sessions or your own dsh/pi docker containers, there is no telemetry, no cloud, no agora API keys. Whatever models your harnesses use, agora orchestrates them.
 
 **Platforms?** Linux (verified). macOS: the code paths are in place (the installer falls back to `nohup` where `setsid` is absent) but not yet verified on a real Mac. Windows: run inside WSL.
 

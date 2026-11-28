@@ -1,12 +1,19 @@
-# opencode-agora
+# agents-agora
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org)
-[![made for opencode v2](https://img.shields.io/badge/made%20for-opencode%20v2-6e7bff.svg)](https://opencode.ai)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-[opencode](https://opencode.ai) v2 的多 agent 委托协作层。装上即把你的主会话升级为**编排 agent**——**LLM 规划，机器验证**。每任务独立 git worktree，只有验证过的代码才会被合并。
+面向 coding agents 的多 agent 委托协作层。装上即把你的主会话升级为**编排 agent**——**LLM 规划，机器验证**。每任务独立 git worktree，只有验证过的代码才会被合并。worker 就是普通的 coding-agent 会话——AGENTS.md 等仓内约定在 worker 里照常生效。
+
+一个控制面，三种 harness：
+
+| Harness | 角色 | worker 形态 |
+|---|---|---|
+| [opencode](https://opencode.ai) v2 | 原生调度面 | 本机会话 |
+| dsh | 容器化 worker | docker，全链：BOOT → 凭据 → 受闸作业 → 容器内提交 → done |
+| pi | 容器化 worker | docker，同款全链 |
 
 ```text
 你：  "修一下 repoB 的登录 bug，跑 pytest -q，绿了就合并"
@@ -21,17 +28,17 @@ agora：  └─ 在隔离的 git worktree 里派一个 worker
 
 ## 快速开始
 
-前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、[bun](https://bun.sh)（`curl -fsSL https://bun.sh/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。
+前置：[opencode](https://opencode.ai) v2（`curl -fsSL https://opencode.ai/v2/install | bash`）、[bun](https://bun.sh)（`curl -fsSL https://bun.sh/install | bash`）、`git`、`python3` ≥ 3.10（仅标准库，零 pip 依赖）。派发 dsh/pi harness 任务另需 docker 与对应 worker 镜像（`dsh-shim/`／`pi-shim/` 自建）。
 
 ```bash
-git clone https://github.com/guangbin79/opencode-agora.git
-cd opencode-agora && ./install.sh
+git clone https://github.com/guangbin79/agents-agora.git
+cd agents-agora && ./install.sh
 ```
 
 PyPI 安装路——与上等价，无需 clone（上方 git 路保留为源码形态）：
 
 ```bash
-pipx install opencode-agora
+pipx install agents-agora
 agora-install
 ```
 
@@ -54,7 +61,7 @@ agora-install
 |---|:---:|:---:|
 | 任务图编排器（一次规划、执行静态图） | ✗ | ✓ |
 | Agent 集群框架 | ✓ | ✗（agent 自报） |
-| **opencode-agora** | ✓ | ✓ |
+| **agents-agora** | ✓ | ✓ |
 
 编排需要模型的灵活性——真实意图在对话中浮现，不在预先的计划里；合并质量不能信任 agent——必须在 agent 伪造不了的地方执行。多数项目只占一边；agora 押注你两者都要。
 
@@ -70,6 +77,7 @@ agora-install
 - 建单时 `verify_cmd` 写错会卡死任务——安全方向失败：worker 改不了 verify，最坏是卡任务、绝不是脏合并
 - 主会话上下文是编排瓶颈——所以才有 `agora-board`：五桶状态一眼尽收，不烧对话窗口
 - 每个调度决策都是一次模型调用——任务能预先分解成干净静态图的场景，零 token 编排器更便宜也更可复现
+- 多 harness 容器 worker（dsh/pi）带生命周期负担：env 内每任务 worker home（`.dsh-worker-home`／`.pi-worker-home`）、需自建并保持 git 面新鲜的 docker 镜像、agorad 进程 env 携模型 API key（`GLM_API_KEY`）
 
 ## 工作原理
 
@@ -80,7 +88,7 @@ agora-install
       agorad — localhost 上的 Python stdlib 服务
       状态权威 · verify 门 · 自动合并 · 消息路由 · 崩溃恢复 · 审计
            │
-      各任务 git worktree（强制隔离）
+      各任务 git worktree（强制隔离；worker＝opencode 本机会话或 dsh/pi 容器）
 ```
 
 任务生命周期：`创建 → 派发 → worker 干活 → verify（服务真跑）→ 自动合并（ff-only）→ 关闭`
@@ -145,7 +153,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 
 ## 对比
 
-| | 手动多会话 | Swarm 框架 | opencode-agora |
+| | 手动多会话 | Swarm 框架 | agents-agora |
 |---|---|---|---|
 | 每任务隔离 | 自己管 worktree | 视实现 | 强制（插件闸＋每任务 worktree） |
 | "测试过了"的含义 | agent 自己说 | agent 自己说 | 服务亲自跑过命令 |
@@ -174,6 +182,8 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 | `$AGORA_HOME/.agora/email.json` | 关 | 僵态任务邮件提醒（`{"to","command"}`） |
 
 注：install.sh 在 `$AGORA_HOME/.agora/agorad.env` 种 `AGORA_VERIFY_TIMEOUT=3600`——代码/README 缺省 300（软顶仅提醒不杀）；安装面放宽，长构建仓实测 300s 不够。
+
+注（1.0 更名）：包名已是 `agents-agora`，但缺省 `AGORA_HOME` 沿用历史路径 `~/.opencode-agora-plaza` 保兼容——经安装器写入的 `~/.agora-home` 指针统一发现。1.0 不强制迁移；想换路径时设 `AGORA_HOME`（或改指针）即可。
 
 ### 项目级 verify 预算画像（F126）
 
@@ -213,6 +223,9 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 **怎么更新？** `git pull && ./install.sh`——插件与服务载荷是拷贝不是引用，拉新后必须重跑安装脚本。
 
 **怎么卸载？**
+
+PyPI 路线先 `pipx uninstall agents-agora`；下面的残留清理对两条安装路线通用。
+
 ```bash
 rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
        ~/.config/opencode/skills/agora-dispatch-gate \
@@ -225,7 +238,7 @@ rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch
 
 **没有 review-loop 能用吗？** verify 照跑照拦，但 `done` 需要锚：没有就拒收退回 worker 并附补建指引。实现[开放标准](docs/review-loop.md)即解锁自动合并。
 
-**我的代码会被传到哪？** 哪都不去。agorad 只绑 localhost，worker 是本地 opencode 会话，无遥测、无云端、无需给 agora 任何 API key。opencode 配什么模型，agora 就编排什么模型。
+**我的代码会被传到哪？** 哪都不去。agorad 只绑 localhost，worker 是本地 opencode 会话或你自己的 dsh/pi docker 容器，无遥测、无云端、无需给 agora 任何 API key。各 harness 配什么模型，agora 就编排什么模型。
 
 **平台支持？** Linux（已验证）。macOS：代码路径就绪（无 `setsid` 时安装脚本回落 nohup），尚未真机验证。Windows：请在 WSL 内使用。
 

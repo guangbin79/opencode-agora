@@ -3,8 +3,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "opencode-agora"
-description = "opencode 会话间任务派发与凭据治理：agorad 服务＋opencode 插件＋agora CLI"
+name = "agents-agora"
+description = "coding agents 的多 agent 任务派发与凭据治理：agorad 服务＋agora CLI＋opencode 插件（原生）＋dsh/pi 容器化 worker"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

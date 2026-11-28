@@ -44,7 +44,7 @@ from agorad.compose import V3Stack, load_verify_profiles as load_profiles_v3  # 
 from agorad.serverv3 import serve_forever_v3  # Req: F158
 from agorad.storage import StorageError  # Req: F158——GitStore 拒开族（外来账本/日志损毁）收口入口
 
-_VERSION = "0.1.0"
+_VERSION = "1.0.0"  # Req: F192——1.0 里程碑（pyproject 动态 version 唯一源）
 _MAIN_SID = "main"
 _SERVICE_JSON = ".agora/service.json"  # 设计 §4.8：lift/T4 消费面固定路径
 _API_VERSIONS = ("2", "3")  # Req: F158——显式版本域（缺省 2＝现行 v2 daemon）

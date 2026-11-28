@@ -1,6 +1,6 @@
 """F31 PyPI 分发：agora-install 入口。
 
-pipx install opencode-agora 后本命令定位安装记录内 wheel 数据面 share/opencode-agora，
+pipx install agents-agora 后本命令定位安装记录内 wheel 数据面 share/opencode-agora，
 注入 AGORA_PKG_ROOT（plugin/skills/install.sh/agora 拷贝源）与 AGORA_AGORAD_SRC
 （site-packages 的 agorad 包＝lift 载荷拷贝源）后原样转跑 install.sh——
 repo 模式（env 缺省）行为零变，pkg 分支仅由本命令的两个 env 触发。
@@ -24,10 +24,10 @@ def find_share_dir(entries):
 
 
 def main():
-    dist = metadata.distribution("opencode-agora")
+    dist = metadata.distribution("agents-agora")  # Req: F192——dist 名随 pyproject name（share/opencode-agora 数据面键不变）
     rel = find_share_dir(dist.files or ())
     if rel is None:
-        sys.exit("agora-install: 安装记录缺 share/opencode-agora 数据面——分发不完整，请重装 opencode-agora")
+        sys.exit("agora-install: 安装记录缺 share/opencode-agora 数据面——分发不完整，请重装 agents-agora")
     script = dist.locate_file(rel)
     if not os.path.isfile(script):
         # locate_file 以 site-packages 为基；数据面 RECORD 形态不带 ../.. 前缀时落 sys.prefix/share
@@ -36,7 +36,7 @@ def main():
         # --user 安装态：数据面落 userbase（PYTHONUSERBASE 可重定向），前两态皆不中
         script = Path(site.getuserbase()) / rel
     if not os.path.isfile(script):
-        sys.exit(f"agora-install: install.sh 缺失（{script}）——分发不完整，请重装 opencode-agora")
+        sys.exit(f"agora-install: install.sh 缺失（{script}）——分发不完整，请重装 agents-agora")  # Req: F192
     import agorad
     env = {**os.environ,
            "AGORA_PKG_ROOT": str(script.parent),

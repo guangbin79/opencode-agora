@@ -252,7 +252,7 @@ if [ -n "$AD_PID" ]; then
 fi
 
 echo "install: 完成（$AGORA_HOME）"
-[ -n "$PKG" ] && echo "install: 更新＝pipx upgrade opencode-agora 后重跑 agora-install"  # pkg 用户无 git 仓，git pull 指引不适用
+[ -n "$PKG" ] && echo "install: 更新＝pipx upgrade agents-agora 后重跑 agora-install"  # pkg 用户无 git 仓，git pull 指引不适用
 echo "install: 启用域名册 $AGORA_HOME/.agora/inactive-repos（空＝全启用；仓根路径一行一个，新会话生效）"
 echo "install: 更新＝git pull 后重跑本脚本（插件与 agorad 载荷是拷贝不是引用，不重跑不生效）"
 echo "install: lift 失败可重启会话或等 doctor；工具拒因携 resetLift 恢复指引"

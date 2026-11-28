@@ -22,7 +22,18 @@ class PyprojectContractTest(unittest.TestCase):
         self.text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
 
     def test_name(self):
-        self.assertIn('name = "opencode-agora"', self.text)  # Req: F31
+        self.assertIn('name = "agents-agora"', self.text)  # Req: F31/F192
+
+    def test_version_1_0(self):
+        # Req: F192——1.0 里程碑；pyproject 动态 version 的唯一源
+        self.assertEqual(agorad.main._VERSION, "1.0.0")
+
+    def test_installer_dist_name_matches_pyproject(self):
+        # Req: F192——agora-install 运行时 dist 查找与 pyproject name 同源（防再漂移）；
+        # share/opencode-agora 数据面键是 installer 路径契约、不随 dist 名走（find_share_dir 既有锚）
+        src = (REPO / "agorad" / "installer.py").read_text(encoding="utf-8")
+        name = re.search(r'name = "([^"]+)"', self.text).group(1)
+        self.assertIn(f'metadata.distribution("{name}")', src)
 
     def test_requires_python(self):
         self.assertIn('requires-python = ">=3.10"', self.text)
@@ -77,4 +88,4 @@ class FindShareDirTest(unittest.TestCase):
 
     def test_miss(self):
         self.assertIsNone(
-            agorad.installer.find_share_dir(["opencode_agora-0.1.0.dist-info/METADATA"]))
+            agorad.installer.find_share_dir(["agents_agora-1.0.0.dist-info/METADATA"]))  # Req: F192
