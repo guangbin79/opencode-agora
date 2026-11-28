@@ -64,3 +64,9 @@
 - 偷牌（同机同用户信任模型）
 - 评审锚自写（服务只读不证真）
 - root 回落权限面（B1：缺 cred 会话暂获 root 工具面）
+
+## 模块列表
+
+| Module | Description | Summary Path | Detail Directory |
+|--------|-------------|--------------|------------------|
+| multi-harness | 多 harness worker（opencode/dsh/pi）全弧知识：三段式落地法、共享核心契约、双桥先例、容器配方、坑位八条（Req: F195） | ./docs/agents/knowledge/modules/multi-harness.md | ./docs/agents/knowledge/modules/ |

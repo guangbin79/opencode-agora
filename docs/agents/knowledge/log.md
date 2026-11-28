@@ -28,3 +28,6 @@
 ## [2026-11-23] ingest | knowledge-index
 - Added BOOT pinned-command dual criteria (ag-345dcb): channel availability (mcp-shell whitelist vs native shell) and ownership-scope consistency (host-global pgrep vs env-local ownership) for self-check command examples in BOOT discipline text; reinject short-boot coverage gap noted.
 - Types: Strategy/Bug
+## [2026-11-29] ingest | multi-harness
+- 全弧归档 F176-F191 十单（ag-c224b0，Req: F195）：modules/multi-harness.md 新页（三段式落地法/共享核心契约/双桥先例/容器配方/坑位八条）＋index 模块列表登记——素材逐字引用 19 处
+- Types: Decision/Strategy/Bug/Module Info
