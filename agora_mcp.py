@@ -3,12 +3,12 @@
 
 独立单文件（Python 3 stdlib ONLY，不进 agorad 包——opencode 拉起的独立
 stdio 进程）。每行一请求一应答；通知（无 id）不应答；stderr 留诊断。
-v2 模式（缺省）：16 工具（15 个→`POST /<tool_name>` 根级路由；`sleep` 壳层本地休眠不走 HTTP）；arguments 内 `_token` 剥除→
+v2 模式（缺省）：17 工具（16 个→`POST /<tool_name>` 根级路由；`sleep` 壳层本地休眠不走 HTTP）；arguments 内 `_token` 剥除→
 X-Agora-Token 头。服务地址：env AGORAD_URL 优先，缺省读
 `$AGORA_HOME/.agora/service.json` 的 port（lift 惰性拉起后每调用重读）。
 v3 模式（Req: F142，配置化不改 v2 运行语义——service.json api_version>=3
 或 AGORAD_URL＋AGORA_API_VERSION>=3 时激活）：tools/list 由服务端 contracts
-单源生成（GET /v3/tools：19＋sleep＋旧别名）；tools/call 路由
+单源生成（GET /v3/tools：20＋sleep＋旧别名，Req: F190 marks）；tools/call 路由
 `POST /v3/<name>`（服务端收旧名，壳零翻译）；错误映射两模式同一张表。
 错误映射（负数区，message 服务原文）：400→-32602、401→-32001、403→-32003、
 404→-32004、409→-32009、500→-32603；未知工具/缺牌壳内直错；服务不可达→
@@ -185,6 +185,10 @@ _TOOLS = [
           "task": _TID,
           "view": {"type": "string", "enum": ["full"],
                    "description": "full＝单调用全量视图（tasks 含 usage 投影＋按 model 分桶 stats）"}}}},
+    {"name": "marks", "description": "轻量 marks 面：非终态任务两字段投影"
+                                     "（state/dispatcher_sid——与账本规模脱钩，plugin A 标轮询面；"
+                                     "Req: F190）（dispatcher/root；worker 不可用）",
+     "inputSchema": {"type": "object", "properties": {}}},
     {"name": "doctor", "description": "诊断视图（年龄排名＋环境残留＋候选模型清单 models）（dispatcher/root；worker 不可用）",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "repo_board", "description": "同仓协作面：在飞任务摘要＋类型化 peer 留言"

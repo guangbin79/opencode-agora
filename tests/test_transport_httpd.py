@@ -2254,5 +2254,68 @@ class TestTaskWaitHttp(HttpdTest):
         self.assertEqual(st, 403)  # 依赖不存在：域服务拒
 
 
+class TestMarksSurface(HttpdTest):
+    """Req: F190 轻量 marks 面（v2/v3 同构）：形状契约/非终态过滤/
+    鉴权（同 board 口径）/规模健全性。"""
+
+    def _seed(self, tid, state, dispatcher="main"):
+        self.app.state.add(tid, {
+            "title": tid, "goal": "g", "project_dir": "/repo",
+            "state": state, "dispatcher_sid": dispatcher,
+            "worker_sid": "w-" + tid, "after": None,
+            "chain_depth": 1, "fail_streak": 0,
+            "created": 0.0, "updated": 0.0})
+
+    def test_marks_shape_and_non_terminal_filter(self):
+        states = {"m-merged": "merged", "m-closed": "closed",
+                  "m-cancel": "cancelled", "m-todo": "todo",
+                  "m-disp": "dispatched", "m-run": "running",
+                  "m-done": "done", "m-vf": "verify_failed",
+                  "m-reop": "reopened", "m-block": "blocked"}
+        for tid, st in states.items():
+            self._seed(tid, st)
+        st, r = call(self.port, "POST", "/marks", {}, self.root)
+        self.assertEqual(st, 200)
+        self.assertEqual(set(r), {"tasks"})  # 单顶层键
+        expected = {tid: st for tid, st in states.items()
+                    if st not in ("merged", "closed", "cancelled")}
+        self.assertEqual({t: row["state"] for t, row
+                          in r["tasks"].items()}, expected)
+        for row in r["tasks"].values():  # 两字段行形恒定（full_view 行同形）
+            self.assertEqual(set(row), {"state", "dispatcher_sid"})
+        self.assertEqual(r["tasks"]["m-block"],
+                         {"state": "blocked", "dispatcher_sid": "main"})
+
+    def test_marks_auth_board_parity(self):
+        st, r = call(self.port, "POST", "/marks", {})
+        self.assertEqual((st, r), (401, {"error": "无牌或牌无效"}))
+        tid = self.create_task()
+        wtok = self.dispatch_task(tid)
+        st, r = call(self.port, "POST", "/marks", {}, wtok)
+        self.assertEqual(st, 403)  # 鉴权口径同 board：worker 403＋hint
+        self.assertIn("worker 面", r["error"])
+        st, r = call(self.port, "POST", "/marks", {}, self.root)
+        self.assertEqual(st, 200)
+
+    def test_marks_non_string_task_400(self):  # C 册 W-1 回归锚（Req: F190）
+        st, r = call(self.port, "POST", "/marks", {"task": ["x"]}, self.root)
+        self.assertEqual(st, 400)  # board 同款字符串面：400 不 500
+        self.assertIn("task", r["error"])
+
+    def test_marks_scale_only_active_returned(self):
+        for i in range(120):  # 大量终态（merged/closed/cancelled 轮转）
+            self._seed(f"m-term-{i}",
+                       ("merged", "closed", "cancelled")[i % 3],
+                       dispatcher="ses-old")
+        active = {"m-a": "todo", "m-b": "running", "m-c": "done"}
+        for tid, st in active.items():
+            self._seed(tid, st, dispatcher="ses-d1")
+        st, r = call(self.port, "POST", "/marks", {}, self.root)
+        self.assertEqual(st, 200)
+        self.assertEqual({t: row["state"] for t, row
+                          in r["tasks"].items()}, active)  # 响应恰含活跃
+        self.assertEqual(r["tasks"]["m-b"]["dispatcher_sid"], "ses-d1")
+
+
 if __name__ == "__main__":
     unittest.main()

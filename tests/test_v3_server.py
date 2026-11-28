@@ -1,11 +1,12 @@
 """Req: F142 — v3 服务器组装与传输（opencode-agora v3 P4-T13a）。
 
 断言清单（任务页 ag-1ff31c，逐条机械判定）：1 装配（compose 全栈接线/
-启动幂等/关闭收敛＋checkpoint）；2 /v3 路由（19 工具暴露/鉴权/角色终审/
+启动幂等/关闭收敛＋checkpoint）；2 /v3 路由（20 工具暴露/鉴权/角色终审/
 结构化错误与 ERROR_TABLE 一致/timer·approval 四端点占位）；3 legacy 根
-路由（15 旧工具＋cred_for_sid/task_nudge/task_alarm＋GET /view、/health
+路由（16 旧工具（含 marks，Req: F190）＋cred_for_sid/task_nudge/task_alarm
+＋GET /view、/health
 经 adapter→v3；golden 抽样锚 board 键集/doctor 键/messages dict 形状）；
-4 MCP 壳对接（tools/list 服务端 contracts 单源生成 19＋sleep＋旧别名/
+4 MCP 壳对接（tools/list 服务端 contracts 单源生成 20＋sleep＋旧别名/
 tools/call 路由 /v3/错误码与 ERROR_CODES golden 一致）；5 service.json
 （api_version=3/storage_version=3＋旧字段；/health 三键）；6 done 全链
 （accept→后台队列→stub git 沙箱 merged→closed＋artifact 落盘）；7 消息面
@@ -429,13 +430,14 @@ class TestAssembly(_Base):  # 断言1
 
 class TestV3Routes(_Base):  # 断言2
     def test_catalog_tools_exposed(self):
-        self.assertEqual(len(CANON), 19)
+        self.assertEqual(len(CANON), 20)  # Req: F190 marks
         for name in sorted(CANON):
             body = ({"goal": "g", "project_dir": "/repo",
                      "verify_cmd": "true"} if name == "task_create"
                     else {"task": "ag-nope"} if "task" in
                     contracts.CATALOG[name].request
-                    else {} if name in ("message_pull", "board", "doctor")
+                    else {} if name in ("message_pull", "board", "doctor",
+                                        "marks")
                     else {"kind": "question", "body": "x"}
                     if name == "message_post"
                     else {"path": "x.md", "text": "t"} if name == "wiki_write"
@@ -521,7 +523,7 @@ class TestV3Routes(_Base):  # 断言2
 
 
 class TestLegacyRoutes(_Base):  # 断言3
-    def test_fifteen_routes_reachable(self):
+    def test_golden_routes_reachable(self):  # 16 路由（15 v2 根路由＋marks，Req: F190）
         for name in sorted(GOLDEN["mcp"]["http_tool_routes"]):
             body = ({"goal": f"g-{name}", "project_dir": "/repo",
                      "verify_cmd": "true"} if name == "task_create"
@@ -606,6 +608,74 @@ class TestLegacyRoutes(_Base):  # 断言3
         s, b = self.call("health", method="GET", token=self.root)
         self.assertEqual((s, b["ok"], b["api_version"]), (200, True, 3))
         self.assertTrue(b["enforce_on"])
+
+
+class TestMarksSurface(_Base):  # Req: F190 轻量 marks 面（v2/v3 同构）
+    """A 标轮询面：形状契约/非终态过滤/鉴权（同 board 口径）/规模健全性。"""
+
+    def _seed(self, state):
+        """经 create＋合法迁移链播种任意状态行（zero 门体参与）。"""
+        tid = self.mk(f"m-{state}")
+        chain = {
+            "dispatched": ["dispatched"],
+            "running": ["dispatched", "running"],
+            "done": ["dispatched", "running", "done"],
+            "verify_failed": ["dispatched", "running", "done",
+                              "verify_failed"],
+            "reopened": ["dispatched", "running", "done", "reopened"],
+            "blocked": ["dispatched", "running", "done", "blocked"],
+            "merged": ["dispatched", "running", "done", "merged"],
+            "closed": ["dispatched", "running", "done", "merged", "closed"],
+            "cancelled": ["cancelled"],
+        }
+        for to in chain[state]:
+            if to == "blocked":
+                self.stack.tasks.transition(tid, to, delivery_failure=True)
+            else:
+                self.stack.tasks.transition(tid, to)
+        return tid
+
+    def test_marks_shape_and_non_terminal_filter(self):
+        expected = {}
+        for state in ("todo", "dispatched", "running", "done",
+                      "verify_failed", "reopened", "blocked",
+                      "merged", "closed", "cancelled"):
+            tid = self.mk(f"m-{state}") if state == "todo" \
+                else self._seed(state)
+            if state not in ("merged", "closed", "cancelled"):
+                expected[tid] = state
+        s, b = self.call("marks", {}, self.root)
+        self.assertEqual(s, 200, b)
+        self.assertEqual(set(b), {"tasks"})  # 单顶层键（与账本规模脱钩）
+        self.assertEqual({t: r["state"] for t, r in b["tasks"].items()},
+                         expected)  # 终态行全滤、非终态行状态原样
+        for row in b["tasks"].values():  # 两字段行形恒定
+            self.assertEqual(set(row), {"state", "dispatcher_sid"})
+        run_tid = next(t for t, r in b["tasks"].items()
+                       if r["state"] == "running")
+        self.assertEqual(b["tasks"][run_tid]["dispatcher_sid"],
+                         self.stack.storage.get_task(run_tid).dispatcher_sid)
+
+    def test_marks_auth_board_parity(self):
+        s, b = self.call("marks", {})
+        self.assertEqual((s, b), (401, {"error": "无牌或牌无效"}))
+        tid = self.mk()
+        wsid, wtok = self.dispatch(tid)
+        s, b = self.call("marks", {}, wtok)
+        self.assertEqual(s, 403)  # 鉴权口径同 board：worker 403
+        s, b = self.call("marks", {}, self.root)
+        self.assertEqual(s, 200)
+
+    def test_marks_scale_only_active_returned(self):
+        for i in range(120):  # 大量终态（merged/closed/cancelled 轮转）
+            self._seed(("merged", "closed", "cancelled")[i % 3])
+        active = {self.mk("m-scale-a"): "todo",
+                  self._seed("running"): "running",
+                  self._seed("done"): "done"}
+        s, b = self.call("marks", {}, self.root)
+        self.assertEqual(s, 200)
+        self.assertEqual({t: r["state"] for t, r in b["tasks"].items()},
+                         active)  # 响应恰含活跃（规模与账本脱钩）
 
 
 class TestDoctorProfiles(_Base):  # 断言3 条件键（verify_profiles 注入）
@@ -1044,7 +1114,7 @@ class TestMcpShell(_ChainBase):  # 断言4
             tools = json.loads(r.read())["tools"]
         names = {t["name"] for t in tools}
         self.assertEqual(names, CANON | {"sleep"} | ALIASES)
-        self.assertEqual(len(names), 23)
+        self.assertEqual(len(names), 24)  # 20 服务端＋sleep＋3 旧别名（Req: F190 marks）
         schema = next(t for t in tools if t["name"] == "task_create")[
             "inputSchema"]
         self.assertIn("goal", schema["properties"])

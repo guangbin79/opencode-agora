@@ -8,8 +8,8 @@ from agorad.access.store import Store
 from agorad.core.auth import Auth
 
 TOOLS = ["task_create", "task_dispatch", "task_update", "task_cancel",
-         "task_deliver", "post", "check_mail", "board", "doctor",
-         "wiki_read", "wiki_write", "enforce"]  # Req: F101 增 task_deliver
+         "task_deliver", "post", "check_mail", "board", "marks", "doctor",
+         "wiki_read", "wiki_write", "enforce"]  # Req: F101 增 task_deliver；Req: F190 增 marks
 WORKER_OK = {"post", "check_mail", "wiki_read", "wiki_write", "task_create",
              "task_dispatch", "task_update", "task_cancel"}
 # 目标任务快照行（State.snapshot()["tasks"][tid] 形态），供 task 域工具判定

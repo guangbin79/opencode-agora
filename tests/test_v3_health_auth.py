@@ -6,7 +6,7 @@
 （封顶 16 FIFO、same_lineage、换号旧 sid 入血统、嵌套 dispatcher_sid 覆写、
 终态行冻结 TOCTOU）；3 bind_worker（已占 sid 拒绑、活动行复检、嵌套所有权
 波及）；4 bind_dispatcher（root 牌前判愈合、oc alive 探测、daemon 行恒不
-愈合、oc 不可达免判）；5 角色矩阵（19 工具×三角色全叉乘，Contracts 角色声
+愈合、oc 不可达免判）；5 角色矩阵（20 工具×三角色全叉乘，Contracts 角色声
 明为准）；6 判僵（20min 阈、busy/waiting_on/in_gate/gate_resource.waiting
 免判、边沿复位再拍、×4 退避封顶 24h、env-gone 每丢失周期恰一次）；7
 wait_scan（终态清 waiting_on＋审计＋双通知、CAS 并发换登记不抹）；8
@@ -501,7 +501,7 @@ class TestBindDispatcher(_Base):  # 断言4
 
 class TestRoleMatrix(_Base):  # 断言5
     def test_cross_product_per_contracts(self):
-        self.assertEqual(len(CATALOG), 20)  # 19 服务工具＋sleep
+        self.assertEqual(len(CATALOG), 21)  # 20 服务工具＋sleep（marks＝Req: F190）
         for tool, spec in CATALOG.items():
             self.assertTrue(self.auth.may("root", tool), tool)
             self.assertEqual(self.auth.may("worker", tool),

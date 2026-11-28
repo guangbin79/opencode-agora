@@ -1,6 +1,6 @@
 """agorad.adapter — v2↔v3 适配层（Req: F141，设计 §2/§3/§11）。
 
-v2 边缘（15 个根路由扁平参数/旧名/响应形状）↔ v3 服务面（正名/nested 规范
+v2 边缘（16 个根路由扁平参数/旧名/响应形状）↔ v3 服务面（正名/nested 规范
 形/domain 实体/epoch 毫秒）纯翻译：零 I/O、不 import storage/access——盘面/
 活性/探测经参数注入（T13a 装配），SQL 圈禁与分层由 test_architecture 锁定。
 保真锚＝tests/fixtures/v3_contract_golden.json＋tests/test_v3_characterization.py。
@@ -20,10 +20,10 @@ from agorad.domain import epoch_seconds
 
 # ---- 请求向（v2 边缘 → v3 服务面） ----
 
-# ＝v2 httpd._TOOLS 15 根路由（F128 golden http_tool_routes）；sleep 壳层
-# 本地休眠不经服务端（v2 同款）；timer/approval/task_* 正名无 v2 路由。
+# ＝v2 httpd._TOOLS 16 根路由（F128 golden http_tool_routes；Req: F190 marks）；
+# sleep 壳层本地休眠不经服务端（v2 同款）；timer/approval/task_* 正名无 v2 路由。
 LEGACY_ROUTES = frozenset(LEGACY_TO_V3) | {
-    "board", "doctor", "enforce", "repo_board", "task_cancel",
+    "board", "marks", "doctor", "enforce", "repo_board", "task_cancel",
     "task_create", "task_deliver", "task_dispatch", "task_update",
     "task_wait", "wiki_read", "wiki_write"}
 
@@ -32,7 +32,7 @@ def adapt_request(name, params, role):
     """v2 工具名＋扁平参数（＋调用角色）→ (v3 正名, v3 规范参数)。
 
     - 旧名映射：reverify→task_reverify、post→message_post、check_mail→
-      message_pull；余 12 路同名直过（v2 扁平键面＝v3 ToolSpec，F163 已锚）。
+      message_pull；余 13 路同名直过（v2 扁平键面＝v3 ToolSpec，F163 已锚）。
     - task_create：扁平校验→分组→nested 规范形；v2 缺席 deliverable 保 None
       （模块 docstring 口径）；受信角色（非 worker）project_dir 必填＝v2
       边缘 KeyError→400 同档拒。
@@ -43,7 +43,7 @@ def adapt_request(name, params, role):
     if name not in LEGACY_ROUTES:
         raise ContractError(
             "invalid_argument",
-            f"{name!r} 非 v2 服务端路由（15 根路由；sleep 壳层本地）",
+            f"{name!r} 非 v2 服务端路由（16 根路由；sleep 壳层本地）",
             {"tool": name})
     if role not in ROLES:
         raise ContractError(
@@ -76,6 +76,8 @@ def _seconds(ms):
 
 # 与 core.report 同值镜像（core 禁兄弟 import，v2 原值 F128 golden 锚定）
 _MERGED = {"merged", "closed"}
+# Req: F190 marks 面排除集＝真终态（镜像 report._MARKS_SKIP）
+_MARKS_SKIP = frozenset({"merged", "closed", "cancelled"})
 _STALE_AFTER = 1200
 _STALE_STATES = {"dispatched", "running", "done", "verify_failed", "reopened"}
 _VERIFY_HYGIENE_STATES = frozenset(
@@ -340,6 +342,16 @@ def board_full(tasks, events):
             "tasks": {tid: task_row(t) for tid, t in tasks.items()},
             "events": [e for e in flat if e.get("event") == "escalate"],
             "stats": _stats(tasks, events)}
+
+
+def marks(tasks):
+    """Req: F190 — v2 marks 视图（轻量面）：非终态行两字段投影，行形与
+    v2 report.marks_view 同构契约（{"state", "dispatcher_sid"} 恒两键，
+    dispatcher_sid 缺席＝None）。零 events/messages 读——响应规模只随
+    非终态行数走（与账本规模脱钩）。"""
+    return {"tasks": {tid: {"state": t.state, "dispatcher_sid": t.dispatcher_sid}
+                      for tid, t in tasks.items()
+                      if t.state not in _MARKS_SKIP}}
 
 
 def message_dict(m):

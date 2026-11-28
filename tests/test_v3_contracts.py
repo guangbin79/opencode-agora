@@ -1,7 +1,7 @@
 """Req: F163 — v3 Contract Catalog（opencode-agora v3 P1-T3）。
 
-锚 agorad/contracts.py（仅 stdlib，test_architecture 守卫）单源：CATALOG＝19
-服务端工具＋sleep 的 ToolSpec（§2 清单）；校验器（bool≠int、str≠object、未知
+锚 agorad/contracts.py（仅 stdlib，test_architecture 守卫）单源：CATALOG＝20
+服务端工具＋sleep 的 ToolSpec（§2 清单；Req: F190 marks）；校验器（bool≠int、str≠object、未知
 字段列名、enum 白名单、显式 null 拒）；错误三向映射与 F128 golden 一致；
 task_create nested DTO 缺省派生＋v2 扁平→nested 纯转换；MCP 桥接 schema 与
 golden 逐字段等价。断言清单见 docs/reqs/opencode-agora.md F163（T5 接线外）。
@@ -18,17 +18,17 @@ GOLDEN = json.loads(
     (ROOT / "tests" / "fixtures" / "v3_contract_golden.json").read_text(
         encoding="utf-8"))
 
-# 设计页 §2：19 个服务端工具＋sleep（reverify→task_reverify、post→message_post、
-# check_mail→message_pull 为 v3 正名，timer/approval 为 v3 新增）
+# 设计页 §2：20 个服务端工具＋sleep（reverify→task_reverify、post→message_post、
+# check_mail→message_pull 为 v3 正名，timer/approval 为 v3 新增；marks＝Req: F190）
 V3_TOOL_NAMES = set("""task_create task_dispatch task_update task_cancel
     task_deliver task_reverify task_wait timer_create timer_cancel approval_request
     approval_reply message_post message_pull board doctor repo_board wiki_read
-    wiki_write enforce sleep""".split())
+    wiki_write enforce sleep marks""".split())
 
 
 class TestCatalog(unittest.TestCase):
 
-    def test_tool_set_matches_design(self):  # §2：19 服务端工具＋sleep
+    def test_tool_set_matches_design(self):  # §2：20 服务端工具＋sleep（Req: F190 marks）
         self.assertEqual(set(contracts.CATALOG), V3_TOOL_NAMES)
 
     def test_spec_dimensions(self):
@@ -60,7 +60,7 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(contracts.CATALOG["enforce"].roles, ("root",))
         self.assertEqual(contracts.CATALOG["task_dispatch"].roles,
                          contracts.ROLES)  # v2 may() 三角色均放行（F75 root CLI）
-        for locked in ("board", "doctor", "task_update", "task_wait",
+        for locked in ("board", "doctor", "marks", "task_update", "task_wait",
                        "task_deliver", "task_reverify"):
             self.assertNotIn("worker", contracts.CATALOG[locked].roles,
                              locked)
@@ -82,7 +82,7 @@ class TestMcpBridge(unittest.TestCase):
     def test_legacy_schema_golden_equivalence(self):
         tools = GOLDEN["mcp"]["tools"]
         routes = GOLDEN["mcp"]["http_tool_routes"]
-        self.assertEqual(len(routes), 15)
+        self.assertEqual(len(routes), 16)  # 15 v2 根路由＋marks（Req: F190）
         for legacy in [*routes, "sleep"]:
             schema = contracts.mcp_schema(legacy)
             self.assertEqual(sorted(schema), ["enums", "name", "required"],

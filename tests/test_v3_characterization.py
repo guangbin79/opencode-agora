@@ -97,7 +97,7 @@ class TestMcpToolsGolden(unittest.TestCase):
 
     def test_tool_count_and_names_match_golden(self):
         tools = self._tools()
-        self.assertEqual(len(tools), GOLDEN["mcp"]["tool_count"])  # 15 服务端＋sleep
+        self.assertEqual(len(tools), GOLDEN["mcp"]["tool_count"])  # 16 服务端＋sleep（marks＝Req: F190）
         self.assertEqual(sorted(t["name"] for t in tools),
                          GOLDEN["mcp"]["tool_names"])
 
@@ -113,7 +113,7 @@ class TestMcpToolsGolden(unittest.TestCase):
         self.assertEqual(projection, GOLDEN["mcp"]["tools"])
 
     def test_mcp_names_eq_http_routes_plus_sleep(self):
-        # sleep 壳层本地休眠不走 HTTP：MCP 名集恰＝15 根路由＋sleep
+        # sleep 壳层本地休眠不走 HTTP：MCP 名集恰＝16 根路由＋sleep（Req: F190 marks）
         self.assertEqual(sorted(httpd._TOOLS), GOLDEN["mcp"]["http_tool_routes"])
         self.assertEqual(set(GOLDEN["mcp"]["tool_names"]),
                          set(httpd._TOOLS) | {"sleep"})

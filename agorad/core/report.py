@@ -18,6 +18,9 @@ _STALE_AFTER = 1200
 # 僵态候选口径（F5 决策记录 2026-10-28）：blocked 已属失控拍过人、终态与 todo
 # 无 worker 活动面——均排除。
 _STALE_STATES = {"dispatched", "running", "done", "verify_failed", "reopened"}
+# Req: F190 marks 面排除集＝真终态（判读口径 _TERMINAL 含 blocked 不适用——
+# blocked 是在飞失控态，A 标消费方须见）
+_MARKS_SKIP = frozenset({"merged", "closed", "cancelled"})
 # F56 语义注记：doctor models 键随行说明（清单＝绑定面非供应商目录全集）
 _MODELS_NOTE = ("清单＝配置绑定面（服务实际可路由），非供应商目录全集——"
                 "plan 代理类 provider 模型名不可枚举，以运维配置为准")
@@ -209,6 +212,21 @@ def full_view(snap, store):
             "events": [e for e in raw_events
                        if e.get("event") == "escalate"],
             "stats": _model_stats(snap["tasks"], raw_events)}
+
+
+def marks_view(snap):
+    """Req: F190 轻量 marks 面：非终态行两字段投影（tmux 插件 A 标轮询面）。
+
+    与 full_view 分立：零 events/messages 读、零渲染白名单投影——响应规模
+    只随非终态行数走（与账本规模脱钩；对照病灶 full 1389 任务 1.61s/1.1MB，
+    本面仅内存态过滤＋小投影）。行形＝{"state", "dispatcher_sid"} 与
+    view:full tasks 行同形契约（消费方零改动直吃）；todo 行无派发方＝
+    dispatcher_sid None（与 full_view 条件键口径差一格——两字段恒在键）。
+    """
+    return {"tasks": {tid: {"state": t["state"],
+                            "dispatcher_sid": t.get("dispatcher_sid")}
+                      for tid, t in snap["tasks"].items()
+                      if t["state"] not in _MARKS_SKIP}}
 
 
 def classify(tid, t, stale_ids, now):

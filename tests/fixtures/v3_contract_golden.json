@@ -1,8 +1,8 @@
 {
  "$note": "v2 契约表征基线（Req: F128）：ag-ac1045 从基线 7e24af6 活码投影；v3 重写须逐键对齐或经有意差异清单显式偏离",
  "mcp": {
-  "tool_count": 16,
-  "tool_names": ["board", "check_mail", "doctor", "enforce", "post", "repo_board", "reverify", "sleep", "task_cancel", "task_create", "task_deliver", "task_dispatch", "task_update", "task_wait", "wiki_read", "wiki_write"],
+  "tool_count": 17,
+  "tool_names": ["board", "check_mail", "doctor", "enforce", "marks", "post", "repo_board", "reverify", "sleep", "task_cancel", "task_create", "task_deliver", "task_dispatch", "task_update", "task_wait", "wiki_read", "wiki_write"],
   "tools": {
    "task_create": {
     "required": ["goal"],
@@ -53,6 +53,10 @@
      "view": ["full"]
     }
    },
+   "marks": {
+    "required": [],
+    "enums": {}
+   },
    "doctor": {
     "required": [],
     "enums": {}
@@ -82,7 +86,7 @@
     "enums": {}
    }
   },
-  "http_tool_routes": ["board", "check_mail", "doctor", "enforce", "post", "repo_board", "reverify", "task_cancel", "task_create", "task_deliver", "task_dispatch", "task_update", "task_wait", "wiki_read", "wiki_write"],
+  "http_tool_routes": ["board", "check_mail", "doctor", "enforce", "marks", "post", "repo_board", "reverify", "task_cancel", "task_create", "task_deliver", "task_dispatch", "task_update", "task_wait", "wiki_read", "wiki_write"],
   "error_codes": {
    "400": -32602,
    "401": -32001,
@@ -94,6 +98,7 @@
  },
  "http_string_fields": {
   "board": ["task", "view"],
+  "marks": ["task"],
   "post": ["task", "kind", "body"],
   "repo_board": ["repo", "tag"],
   "reverify": ["task"],

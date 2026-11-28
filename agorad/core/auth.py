@@ -12,7 +12,8 @@ import time
 WORKER_TOOLS = {"post", "check_mail", "repo_board", "wiki_read", "wiki_write",
                 "task_create", "task_dispatch", "task_update", "task_cancel"}
 # dispatcher 通用面＝worker 面＋建任务/观测；task_update/task_cancel 为 task 域单列
-DISPATCHER_TOOLS = WORKER_TOOLS | {"task_create", "board", "doctor"}
+# Req: F190 marks＝board 同口径观测面（worker 403）
+DISPATCHER_TOOLS = WORKER_TOOLS | {"task_create", "board", "doctor", "marks"}
 
 # 血统封顶（gt-83185d R1）：牌血统最多留最近 16 条曾用名（FIFO 最旧出局），
 # 防持牌调用每次携随机新 X-Agora-Sid 把血统表与落盘无限撑大

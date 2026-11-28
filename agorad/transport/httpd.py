@@ -1,4 +1,4 @@
-"""入向 JSON 口（B4）：15 工具端点＋/cred_for_sid（凭据拉取＋每窗口 dispatcher
+"""入向 JSON 口（B4）：16 工具端点（Req: F190 marks）＋/cred_for_sid（凭据拉取＋每窗口 dispatcher
 牌签发面）＋/gate_deny（shim 拒绝审计上报，Req: F176）＋/view＋/health；
 单线程串行＋后台门队列。
 
@@ -32,8 +32,9 @@ from agorad.core.verify_hygiene import find_verify_hygiene_issues
 
 _TOOLS = frozenset({"task_create", "task_dispatch", "task_update", "task_cancel",
                     "task_deliver", "task_wait", "post", "check_mail", "board",
+                    "marks",  # Req: F190 轻量 marks 面（鉴权同 board）
                     "doctor", "repo_board", "wiki_read", "wiki_write", "enforce",
-                    "reverify"})  # Req: F101 task_deliver；ag-d68faf reverify；Req: F124 task_wait
+                    "reverify"})  # Req: F101 task_deliver；ag-d68faf reverify；Req: F124 task_wait；Req: F190 marks
 _POST_KINDS = ("note", "question", "answer", "done", "verify", "verify_reject",
                "peer")
 _PULL_STATES = frozenset({"dispatched", "running", "done", "verify_failed",
@@ -57,6 +58,7 @@ _STRING_FIELDS = {
     "task_wait": ("task",),  # Req: F124（wait_on 可 null＝清除，不入公共字符串面）
     "post": ("task", "kind", "body"),
     "board": ("task", "view"),
+    "marks": ("task",),  # Req: F190 board 同款字符串面：非串 task 400 不 500（C 册 W-1）
     "repo_board": ("repo", "tag"),  # Req: F173 tag 过滤参数（值域归 board 域）
     "wiki_read": ("path",),
     "wiki_write": ("path", "text", "mode", "expected_hash"),  # Req: F180
@@ -290,6 +292,8 @@ class _Handler(BaseHTTPRequestHandler):
             return {"buckets": report.buckets(snap),
                     "chain": report.chain_view(snap, sid),
                     "forest": report.forest_view(snap)}
+        if name == "marks":  # Req: F190 轻量 marks 面（鉴权同 board；无参数）
+            return report.marks_view(app.state.snapshot())
         if name == "doctor":
             try:  # R2 禁 import access：OcUnavailable/假件缺 models 面不可判型——兜 Exception 同降级
                 models = app.oc.models()

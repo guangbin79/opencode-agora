@@ -97,7 +97,7 @@ def _reject_unknown(fields, params, where):
             {"fields": unknown})
 
 
-# ---- ToolSpec 目录：19 个服务端工具＋sleep（设计页 §2） ----
+# ---- ToolSpec 目录：20 个服务端工具＋sleep（设计页 §2；Req: F190 marks） ----
 
 class ToolSpec:
     __slots__ = ("name", "api_version", "request", "required", "enums",
@@ -180,6 +180,7 @@ CATALOG = {
     "board": ToolSpec("board", {"task": _f("string"),
                                 "view": _f("string", enum=("full",))},
                       _STAFF, "global", _BASE_ERR),
+    "marks": ToolSpec("marks", {}, _STAFF, "global", _BASE_ERR),  # Req: F190
     "doctor": ToolSpec("doctor", {}, _STAFF, "global", _BASE_ERR),
     "repo_board": ToolSpec("repo_board", {"repo": _f("string"),
                                           # Req: F173 留言类型化过滤（值域
@@ -203,13 +204,13 @@ CATALOG = {
                       errors=("invalid_argument",)),
 }
 
-# v2 兼容面：15 个服务端路由＋sleep；旧名→v3 正名（timer/approval 无旧 schema）
+# v2 兼容面：16 个服务端路由＋sleep；旧名→v3 正名（timer/approval 无旧 schema）
 LEGACY_TO_V3 = {"reverify": "task_reverify", "post": "message_post",
                 "check_mail": "message_pull"}
 _LEGACY_MCP_TOOLS = frozenset(LEGACY_TO_V3) | {
-    "board", "doctor", "enforce", "repo_board", "sleep", "task_cancel",
-    "task_create", "task_deliver", "task_dispatch", "task_update",
-    "task_wait", "wiki_read", "wiki_write"}
+    "board", "marks", "doctor", "enforce", "repo_board", "sleep",
+    "task_cancel", "task_create", "task_deliver", "task_dispatch",
+    "task_update", "task_wait", "wiki_read", "wiki_write"}  # Req: F190 marks
 
 
 def mcp_schema(name):
