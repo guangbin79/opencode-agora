@@ -33,6 +33,7 @@ from agorad.healthsvc import (CAP_MS, GAP0_MS, KIND_DISPATCHER_DEAD,
                               KIND_ENV_GONE, KIND_EXT_STALE, KIND_REINJECT,
                               KIND_STALLED, KIND_UNPUBLISHED,
                               QUIET_ESCALATES, HealthService)
+from agorad.mail import send_email  # Req: F207
 from agorad.messaging import MessagingService
 from agorad.storage import Storage
 from agorad.tasksvc import TaskService
@@ -1153,6 +1154,51 @@ class TestAuthGitPort(unittest.TestCase):
         for name in (f"{dead_tid}.token", "ag-junk.token"):
             self.assertFalse((self.home.credentials / name).exists())
         self.assertFalse((self.home.agora / "root.token").exists())
+
+
+class TestEscalateEmailOptIn(_Base):
+    """Req: F207 (F63 opt-in)——escalate 静默类邮件经真 mail.send_email
+    （test_core_health.py F63 段移植）：email.json 在案→shlex 拆参＋stdin
+    正文＋email_sent 审计；缺失→静默跳过零外呼零审计（拍人不废）。
+    compose 生产装配（V3Stack email.json 接线）锚在 test_v3_mail.py
+    TestComposeOptIn；F63 终态必达锚在 test_v3_mail.py TestTerminalMail。"""
+
+    def _health(self, runner):
+        def emailer(tid, body):
+            return send_email(str(self.home.path), self.storage, tid, body,
+                              runner=runner)
+        return HealthService(
+            self.storage, self.oc, self.messaging, clock=self.clock,
+            tasks=self.tasksvc, emailer=emailer, gitx=self.gitx)
+
+    def _email_events(self, tid):
+        return [e for e in self.storage.events_for_task(tid)
+                if e.event.startswith("email")]
+
+    def test_opt_in_sends_and_audits(self):
+        (self.home.agora / "email.json").write_text(
+            json.dumps({"to": "ops@example.com", "command": "mail-send ops"}),
+            encoding="utf-8")
+        calls = []
+        health = self._health(lambda cmd, inp: calls.append((cmd, inp)))
+        self.seed("ag-em", state="running", worker_sid=WORKER)
+        health.escalate(KIND_STALLED, "ag-em")
+        self.assertEqual(calls, [(["mail-send", "ops"],
+                                  [b for k, b in self.bodies(DISPATCHER)
+                                   if k == "escalate"][-1])])
+        self.assertIn("失控[stalled]", calls[0][1])  # 正文＝escalate 合成行
+        self.assertEqual([(e.event, e.detail.get("to"))
+                          for e in self._email_events("ag-em")],
+                         [("email_sent", "ops@example.com")])
+
+    def test_missing_config_silent_no_audit(self):
+        calls = []
+        health = self._health(lambda cmd, inp: calls.append((cmd, inp)))
+        self.seed("ag-em", state="running", worker_sid=WORKER)
+        health.escalate(KIND_STALLED, "ag-em")
+        self.assertEqual(calls, [])  # 零外呼：runner 不被触
+        self.assertEqual(self._email_events("ag-em"), [])  # 零审计＝零外呼
+        self.assertIn("escalate", self.events("ag-em"))  # 拍人不因未配置受影响
 
 
 if __name__ == "__main__":

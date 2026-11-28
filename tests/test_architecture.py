@@ -85,8 +85,12 @@ class TestLayering(unittest.TestCase):
     def test_v3_storage_layer(self):  # Req: F166——storage 仅 stdlib＋domain
         assert_only("agorad/storage.py", may_import=["agorad.domain"])
 
-    def test_v3_messaging_layer(self):  # Req: F134——messaging 仅 stdlib＋domain（OC/仓库/导出经 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
-        assert_only("agorad/messaging.py", may_import=["agorad.domain"])
+    def test_v3_messaging_layer(self):  # Req: F134——messaging 仅 stdlib＋domain＋mail（F207 终态邮件人话渲染纯函数复用；OC/仓库/导出经 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
+        assert_only("agorad/messaging.py",
+                    may_import=["agorad.domain", "agorad.mail"])
+
+    def test_v3_mail_layer(self):  # Req: F207——邮件面 v3 新家仅 stdlib＋domain（send_email 外呼＋F171 人话渲染纯函数；禁 import agorad.core——v2 删除后邮件功能不静默消失，分层守卫锁死）
+        assert_only("agorad/mail.py", may_import=["agorad.domain"])
 
     def test_v3_tasksvc_layer(self):  # Req: F135——task 服务仅 stdlib＋domain＋contracts（仓库/gitx/oc/Notifier 全 Protocol 注入，不 import access/storage；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/tasksvc.py",
@@ -125,7 +129,7 @@ class TestLayering(unittest.TestCase):
         assert_only("agorad/adapter.py",
                     may_import=["agorad.domain", "agorad.contracts"])
 
-    def test_v3_compose_layer(self):  # Req: F142——v3 装配层（§1 main 唯一装配的 v3 对应件）：services＋storage＋access＋cutover 导出器全可入；oc/gitx/runner/anchors 经构造注入（Protocol 面，本模块不构造真件）；F155 后端选择归装配——gitstore 同 storage 家族可入；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖；Req: F173——peer tag 纯函数复用自 v2 core.peer（compose 装配层可入）
+    def test_v3_compose_layer(self):  # Req: F142——v3 装配层（§1 main 唯一装配的 v3 对应件）：services＋storage＋access＋cutover 导出器全可入；oc/gitx/runner/anchors 经构造注入（Protocol 面，本模块不构造真件）；F155 后端选择归装配——gitstore 同 storage 家族可入；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖；Req: F173——peer tag 纯函数复用自 v2 core.peer（compose 装配层可入）；Req: F207——邮件外呼 send_email 装配面可入（email.json 在案即接线）
         assert_only("agorad/compose.py",
                     may_import=["agorad.domain", "agorad.contracts",
                                 "agorad.storage", "agorad.access",
@@ -133,7 +137,8 @@ class TestLayering(unittest.TestCase):
                                 "agorad.messaging", "agorad.authsvc",
                                 "agorad.healthsvc", "agorad.gateverify",
                                 "agorad.gatedelivery", "agorad.timersvc",
-                                "agorad.gitstore", "agorad.core"])
+                                "agorad.gitstore", "agorad.core",
+                                "agorad.mail"])
 
     def test_v3_serverv3_layer(self):  # Req: F142——v3 传输层仅 contracts/adapter/domain＋application 服务（不 import storage/access——存储经 V3Stack 注入；board/doctor/消息形状经 adapter 翻译）；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖
         assert_only("agorad/serverv3.py",

@@ -1228,7 +1228,7 @@ class TestMessageFace(_ChainBase):  # 断言7
         wsid, wtok = self.dispatch(tid)
         self.oc.injects.clear()
         s, b = self.call("post", {"task": tid, "kind": "question",
-                                  "body": "q-body"}, wtok)
+                                  "body": "q-body" + "x" * 300}, wtok)
         self.assertEqual((s, b["message"]), (200, 2))
         mid = b["message"]
         receipt = self.stack.storage.get_receipt(mid)
@@ -1263,7 +1263,7 @@ class TestMessageFace(_ChainBase):  # 断言7
         wsid, wtok = self.dispatch(tid)
         self.oc.injects.clear()
         s, b = self.call("post", {"task": tid, "kind": "question",
-                                  "body": "q"}, wtok)
+                                  "body": "q" + "x" * 300}, wtok)
         self.assertEqual(s, 200)
         text = [i for i in self.oc.injects if i[0] == "wake"][0][2]
         self.assertNotIn("msg=", text)  # 导出失败→引用行省略（不悬空）

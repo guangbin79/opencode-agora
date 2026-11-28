@@ -25,19 +25,34 @@ dedup_key 持久幂等（storage.insert_message 撞键回读原行）；新消�
 回读行必有 receipt 在案）。note digest 满 5 条/最旧存龄 120s 聚合冲刷
 （内存缓冲崩可丢——本体已落库，补拉兜底）；关键 kind 先冲同目标 digest
 再发自家。引用行不悬空（§8/§10）：消息文件导出失败→注入文本省略 msg=
-路径行（home/page 行保留）。线程模型：按 transport 单写者装配假设实现
+路径行（home/page 行保留）。Req: F207 (F125)：引用行改 v2 同款条件触发
+（长正文/关键 kind＋诊断标记/产物在案＋输出尾——短消息零引用噪音）＋
+artifact= 产物行（相对 AGORA_HOME 优先）；Req: F207 (F63)：终态迁移经
+mailer 缝外呼终态邮件（mail_transition——人话渲染＋60s 窗，必达独立于
+会话投递）。线程模型：按 transport 单写者装配假设实现
 （v2 _delivery_lock 同款加固归 T8+ 装配面）；写串行由 Storage 单一写锁保证。
 """
 import dataclasses
+import pathlib
 import time
 import typing
 
 from agorad.domain import (Delivery, DeliveryDecision, DeliveryPolicy,
                            DeliveryReceipt, Event, Message, epoch_ms)
+from agorad.mail import human_mail
 
 LEASE_MS = 30_000       # §5 inflight lease（时钟可注入超时）
 DIGEST_N = 5            # §5 digest 冲刷条数阈值
 DIGEST_T_MS = 120_000   # §5 digest 最旧存龄阈值
+
+# Req: F207 (F125) 引用触发（v2 core/msg.py 同款常量——差分器 F211 对账面；
+# 触发矩阵＝长正文／关键 kind 带诊断标记／产物在案带输出尾，短 ack 零噪音）
+REF_LEN = 240
+REF_KINDS = frozenset({"result", "question", "escalate", "verify"})
+REF_MARKS = ("输出尾部", "失败", "异常", "超时", "artifact=")
+# Req: F207 (F63) 终态邮件集＋窗去重（v2 同款：只吞 merged→closed 门尾邻对）
+TERMINAL_MAIL = frozenset({"merged", "closed", "blocked", "cancelled"})
+MAIL_WINDOW_MS = 60_000
 
 # Req: F174 no-op 申报前缀（全/半角冒号等价，F173 口径）；v2 同构副本在
 # agorad/core/msg.py——分层守卫（transport 仅 core、serverv3 不入 core）
@@ -59,6 +74,19 @@ def parse_noop(body):
     return False, None
 
 
+def _wants_refs(kind, body, artifact_path):
+    """Req: F207 (F125) 引用触发（v2 _wants_refs 同款矩阵）：正文>240 字符，
+    或 kind∈关键集且正文含诊断标记，或产物在案且正文含输出尾——短 ack/
+    milestone 零引用噪音。body 可为 BLOB（§4）——按注入文本同款宽容解码。"""
+    text = (bytes(body).decode("utf-8", "replace")
+            if isinstance(body, (bytes, bytearray, memoryview)) else str(body))
+    if len(text) > REF_LEN:
+        return True
+    if kind in REF_KINDS and any(m in text for m in REF_MARKS):
+        return True
+    return bool(artifact_path and "输出尾部" in text)
+
+
 class MessageStore(typing.Protocol):
     """storage 公开仓库接口（结构化；agorad.storage.Storage 天然满足）。"""
 
@@ -67,6 +95,7 @@ class MessageStore(typing.Protocol):
                        dedup_key=None, timer_id=None, replay_of=None): ...
     def get_message(self, mid): ...
     def messages_for_sid(self, sid, after_id=0): ...
+    def get_task(self, tid): ...
     def get_receipt(self, mid): ...
     def upsert_receipt(self, receipt: DeliveryReceipt): ...
     def receipts_by_status(self, status): ...
@@ -95,7 +124,7 @@ class MessagingService:
 
     def __init__(self, store: MessageStore, oc: OpencodeClient, *, home="",
                  policy=None, clock=None, injector=None,
-                 exporter: MessageExporter | None = None):
+                 exporter: MessageExporter | None = None, mailer=None):
         self._store = store
         self._oc = oc
         self._home = str(home)
@@ -103,6 +132,9 @@ class MessagingService:
         self._clock = clock or (lambda: epoch_ms(time.time()))
         self._injector = injector  # tests.v3_harness.FaultInjector（failpoint dispatch）
         self._exporter = exporter
+        self._mailer = mailer  # Req: F207 (F63) 终态邮件外呼缝：(tid, body) -> bool|None（None＝不启用）
+        self._mailed = {}  # F63：tid -> merged 发信 clock 时点（60s 窗去重，内存态）
+        self._mailed_keys = set()  # F63：(tid, to, updated_ms) 重放去重（内存态可丢）
         self._digest = {}  # (to_sid, task_id) -> [(mid, ts_ms, body_str)]，内存态可丢
         self._last_lease_sweep_ms = 0  # 惰性扫节流锚（见 _expire_leases）
 
@@ -174,6 +206,36 @@ class MessagingService:
         if not held:
             return False
         return self._deliver(msg, decision, self._export_path(msg))
+
+    def mail_transition(self, tid, to, text, task):
+        """Req: F207 (F63/F171) 终态邮件必达：终态迁移（merged/closed/
+        blocked/cancelled）外呼一封，正文经 mail.human_mail 人话渲染（会话
+        行 text 逐字节不变——渲染只进邮件面）。独立于会话投递：dispatcher
+        未登记/落库 I/O 败不吞邮件兜底（必达恰在故障场景兑现——调用方在
+        结算路径无条件调用）。(tid,60s) 窗只吞 merged→closed 门尾相邻对
+        （merged 发信才占窗；mailer 返 False＝确认败不占窗，closed 可重试）
+        ，其余终态互不吞；(tid,to,updated_ms) 键重放去重——同迁移重放恰一
+        封、跨迁移照发（键在外呼成功后才占：失败重放可重试，比 v2 先占键
+        多一次必达机会——见 docs/reqs/entries/F207.md 有意差异声明）。
+        外缝异常不抛：邮件面尽力而为，不得断裂终态门链。
+        shortcut: 终态提交后、mailer 调用前崩溃窗内邮件丢失不补偿（内存键
+        重启即失；UoW 禁外呼故缝位与 v2 同形），需 durable mail outbox 再升级"""
+        if self._mailer is None or to not in TERMINAL_MAIL:
+            return
+        try:
+            key = (tid, to, task.updated_ms)
+            if key in self._mailed_keys:
+                return  # 同迁移重放：恰一封（F144 口径）
+            now = self._clock()
+            last = self._mailed.get(tid)
+            if to != "closed" or last is None or now - last >= MAIL_WINDOW_MS:
+                if self._mailer(tid, human_mail(tid, to, text, task)) \
+                        is not False:  # None/True 视同已交（v2 同口径）
+                    self._mailed_keys.add(key)
+                    if to == "merged":  # 仅 merged 发信占窗：closed 照此判邻
+                        self._mailed[tid] = now
+        except Exception:
+            pass  # 邮件面尽力而为（F54 口径）：不抛、不断链
 
     def pull(self, sid) -> list:
         """message_pull：见模块 docstring（停止规则＋lineage 补拉＋抑制）。"""
@@ -321,13 +383,39 @@ class MessagingService:
         except Exception:
             return None
 
+    def _artifact_path(self, msg):
+        """Req: F207 (F125) 产物引用源：任务行 gate.gate_artifact.path 在案
+        才有（无投影＝None 不触发）；读面异常降级 None（不悬空不断链）。"""
+        try:
+            t = self._store.get_task(msg.task_id)
+        except Exception:
+            return None
+        art = t.gate.gate_artifact if t is not None else None
+        if art is None or not art.path:
+            return None
+        path = str(art.path)  # 防 B 册评审 LOW-2：非 str 怪形经 str() 收敛不炸
+        try:  # 相对 AGORA_HOME 优先；不在其下＝绝对原样（v2 同口径）
+            return str(pathlib.Path(path)
+                       .relative_to(pathlib.Path(self._home)))
+        except ValueError:
+            return path
+
     def _compose(self, msg, path):
-        lines = [f"[agora] task {msg.task_id} {msg.kind} from {msg.from_sid}",
-                 f"home={self._home}"]
-        if path:
-            lines.append(f"msg={path}")
-        lines.append(f"page=wiki/tasks/{msg.task_id}.md")
-        lines.append(self._text(msg.body))
+        """§8 注入文本：[agora] 头＋（触发时）引用行＋正文。Req: F207
+        (F125) 引用优先＝触发消息在头后先给稳定引用（home/msg/page/
+        artifact——外层截断不可控，完整内容指针必须最先出现）；短消息零
+        引用噪音（v2 触发矩阵）。msg 行导出失败省略（不悬空规则不变）。"""
+        body = self._text(msg.body)
+        lines = [f"[agora] task {msg.task_id} {msg.kind} from {msg.from_sid}"]
+        artifact = self._artifact_path(msg)
+        if _wants_refs(msg.kind, body, artifact):
+            lines.append(f"home={self._home}")
+            if path:
+                lines.append(f"msg={path}")
+            lines.append(f"page=wiki/tasks/{msg.task_id}.md")
+            if artifact:
+                lines.append(f"artifact={artifact}")
+        lines.append(body)
         return "\n".join(lines)
 
     @staticmethod

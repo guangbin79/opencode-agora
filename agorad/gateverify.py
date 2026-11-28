@@ -146,13 +146,15 @@ class ArtifactSink(typing.Protocol):
 
 
 class Notifier(typing.Protocol):
-    """messaging.MessagingService 结构化满足（record＋dispatch＋post）。"""
+    """messaging.MessagingService 结构化满足（record＋dispatch＋post＋
+    F207 终态邮件 mail_transition）。"""
 
     def record(self, *, ts_ms, from_sid, to_sid, task_id, kind, body,
                dedup_key=None): ...
     def dispatch(self, mid, *, escalate_kind=None) -> bool: ...
     def post(self, from_sid, to_sid, task_id, kind, body, *,
              dedup_key=None, escalate_kind=None): ...
+    def mail_transition(self, tid, to, text, task): ...
 
 
 class StreakKeeper(typing.Protocol):

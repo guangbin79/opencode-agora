@@ -112,11 +112,13 @@ class SessionFactory(typing.Protocol):
 
 
 class Notifier(typing.Protocol):
-    """messaging.MESSAGINGSERVICE 结构化满足（record＋dispatch 两面）。"""
+    """messaging.MESSAGINGSERVICE 结构化满足（record＋dispatch＋F207 终态
+    邮件 mail_transition 三面）。"""
 
     def record(self, *, ts_ms, from_sid, to_sid, task_id, kind, body,
                dedup_key=None): ...
     def dispatch(self, mid, *, escalate_kind=None) -> bool: ...
+    def mail_transition(self, tid, to, text, task): ...
 
 
 class _GuardConflict(ContractError):
@@ -623,6 +625,10 @@ class TaskService:
         """单任务结算：非 done 走矩阵；驻留 done（in_gate=False）直结（F36 R2
         ——矩阵 done 无 cancelled 出口）。event＋message＋撤牌同 UoW（§5）。"""
         now, msg, task = self._now(), None, None
+        # Req: F207 (F63) cancelled 终态邮件正文＝会话行同文（人话渲染在
+        # messaging.mail_transition，必达独立于 dispatcher 登记）
+        note = (f"任务 {tid} 已取消（actor={sid}）"
+                + (f"；原因 {reason}" if reason else ""))
         with self._store.uow():
             fresh = self._store.get_task(tid)
             if fresh is None or fresh.state in _FROZEN:
@@ -656,12 +662,12 @@ class TaskService:
                 if self._msg is not None and task.dispatcher_sid:
                     msg, _ = self._msg.record(
                         ts_ms=now, from_sid=sid, to_sid=task.dispatcher_sid,
-                        task_id=tid, kind="result",
-                        body=f"任务 {tid} 已取消（actor={sid}）"
-                             + (f"；原因 {reason}" if reason else ""),
+                        task_id=tid, kind="result", body=note,
                         dedup_key=f"transition:{tid}:cancelled")
         if msg is not None:
             self._msg.dispatch(msg.id)
+        if self._msg is not None and task is not None:
+            self._msg.mail_transition(tid, "cancelled", note, task)
         # 撤牌双删（DB 行外同清 secret 文件；Req: F152＝本尊＋既录键位）
         self._remove_credential_file(
             tid, revoke.token if revoke is not None else None)
@@ -699,8 +705,10 @@ class TaskService:
     def transition(self, tid, to, *, actor="agorad", delivery_failure=False,
                    body=None):
         """单跳迁移＋审计事件＋终态 result 消息（同一 UoW，§5）；非法迁移
-        拒且零写入。done→blocked 须显式 delivery_failure=True（F98）。"""
-        now, msg = self._now(), None
+        拒且零写入。done→blocked 须显式 delivery_failure=True（F98）。
+        Req: F207 (F63)：终态结算后外呼终态邮件（dispatcher 未登记也照发
+        ——必达口径；窗/重放去重归 messaging.mail_transition）。"""
+        now, msg, task = self._now(), None, None
         self._get(tid)  # not_found 契约与其余入口一致（防 None 入 domain）
         try:
             with self._store.uow():
@@ -723,6 +731,10 @@ class TaskService:
             self._reject(tid, actor, "conflict", str(e))
         if msg is not None:
             self._msg.dispatch(msg.id)
+        if (task is not None and to in _TERMINAL_NOTIFY
+                and self._msg is not None):
+            self._msg.mail_transition(tid, to, body or f"任务 {tid} {to}",
+                                      task)
         return {"ok": True, "state": to}
 
     def bump_fail_streak(self, tid, *, actor="gate"):
@@ -744,6 +756,11 @@ class TaskService:
                         dedup_key=f"transition:{tid}:blocked:{task.updated_ms}")
         if msg is not None:
             self._msg.dispatch(msg.id)
+        if task.state == "blocked" and self._msg is not None:
+            # Req: F207 (F63) 质量连败 blocked 终态邮件（必达口径同 merged）
+            self._msg.mail_transition(
+                tid, "blocked",
+                f"任务 {tid} blocked（质量连败 {task.fail_streak}）", task)
         return {"fail_streak": task.fail_streak, "state": task.state}
 
     # ---- Req: F124 受控等待 ----
@@ -975,6 +992,15 @@ class TaskService:
                         f"{task.updated_ms}")[0])
         for m in msgs:
             self._msg.dispatch(m.id)
+        if self._msg is not None:
+            # Req: F207 (F63) 终态并线：merged＋closed 双呼——60s 窗吞门尾
+            # 邻对（v2 gate 尾同口径），dispatcher 未登记也照发（必达）
+            self._msg.mail_transition(
+                tid, "merged",
+                f"任务 {tid} merged @{commit[:7]} external delivered——"
+                "外部派发方确认交付（local=not_required）", task)
+            self._msg.mail_transition(
+                tid, "closed", f"任务 {tid} 已 closed；commit={commit}", task)
         # 撤牌双删（DB 行外同清 secret 文件；Req: F152＝本尊＋既录键位）
         self._remove_credential_file(
             tid, revoke.token if revoke is not None else None)
@@ -1003,6 +1029,12 @@ class TaskService:
                     dedup_key=f"transition:{tid}:blocked:{now}")
         if msg is not None:
             self._msg.dispatch(msg.id)
+        if self._msg is not None:
+            # Req: F207 (F63) 交付失败 blocked 终态邮件（必达）
+            self._msg.mail_transition(
+                tid, "blocked",
+                f"任务 {tid} 外部交付失败（{error}）——已 blocked"
+                "（非质量问题）；核对外部远端后重派或取消", task)
         return {"ok": True, "outcome": "failed", "error": error}
 
     # ---- last_seen 活动心跳（§3 批量窗 ≤5s） ----

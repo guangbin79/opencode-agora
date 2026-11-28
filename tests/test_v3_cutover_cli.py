@@ -216,14 +216,14 @@ class TestExportIdempotentRepair(_Scratch):  # 断言2
         svc = MessagingService(Storage(home / "state" / "agora.db"), oc,
                                home=str(home),
                                exporter=MessageFileExporter(blocker / "sub"))
-        svc.post("d", "w", "gt-a", "question", "boom")
+        svc.post("d", "w", "gt-a", "question", "boom" + "x" * 300)
         self.assertTrue(oc.sent)
         self.assertNotIn("msg=", oc.sent[0])  # 失败→省略引用行
         self.assertIn("page=wiki/tasks/gt-a.md", oc.sent[0])
         svc2 = MessagingService(Storage(home / "state" / "agora.db"), oc,
                                 home=str(home),
                                 exporter=MessageFileExporter(home))
-        svc2.post("d", "w", "gt-a", "question", "ok")
+        svc2.post("d", "w", "gt-a", "question", "ok" + "x" * 300)
         tail = [t for t in oc.sent if "msg=state/messages/" in t]
         self.assertTrue(tail)  # 成功→引用行在位（相对路径）
 

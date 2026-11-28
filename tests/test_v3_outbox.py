@@ -278,10 +278,10 @@ class TestAtLeastOnceCrashWindow(_Base):  # 断言7
         self.assertEqual(self.storage.get_message(1).body, b"b")  # id 不变
 
 
-class TestReferenceLines(_Base):  # 断言8
+class TestReferenceLines(_Base):  # 断言8（Req: F207 起引用行按 F125 触发矩阵条件化——长正文触发）
     def test_export_success_path_exists_readable(self):
         self.service(exporter=_FileExporter(self.home)).post(
-            "w", "d", self.TID, "question", "正文内容")
+            "w", "d", self.TID, "question", "正文内容" + "x" * 300)
         text = self.oc.calls[0][2]
         self.assertIn("msg=state/messages/00000001.md", text)
         path = self.home.path / "state" / "messages" / "00000001.md"
@@ -290,7 +290,7 @@ class TestReferenceLines(_Base):  # 断言8
 
     def test_export_failure_omits_msg_line(self):
         self.service(exporter=_FailingExporter()).post(
-            "w", "d", self.TID, "question", "正文内容")
+            "w", "d", self.TID, "question", "正文内容" + "x" * 300)
         text = self.oc.calls[0][2]
         self.assertNotIn("msg=", text)  # 引用行省略，不悬空
         self.assertIn("home=", text)  # 其余引用行保留

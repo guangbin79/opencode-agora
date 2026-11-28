@@ -354,7 +354,8 @@ class GateDeliveryService(GateVerifyService):
     def _close_out_of_band(self, tid):
         """review-only 直接收口：merged（note=out_of_band 零合入留痕）→closed
         两跳同事务＋撤牌回收（口径对齐 _land）。Req: F144 closed ts=merged+1ms
-        ＋merged 窗双通道（result→disp＋milestone→worker，v2 同款）。"""
+        ＋merged 窗双通道（result→disp＋milestone→worker，v2 同款）。Req: F207
+        (F63) 门尾结算后终态邮件双呼（merged＋closed——60s 窗吞门尾邻对）。"""
         now, msgs = self._now(), []
         with self._store.uow():
             fresh = self._store.get_task(tid)
@@ -384,6 +385,14 @@ class GateDeliveryService(GateVerifyService):
                         if kind != "milestone" else None)[0])
         for m in msgs:
             self._msg.dispatch(m.id)
+        if self._msg is not None:
+            self._msg.mail_transition(
+                tid, "merged",
+                f"任务 {tid} merged review-only 交付（verify 绿，零合入）",
+                task)
+            self._msg.mail_transition(
+                tid, "closed",
+                f"任务 {tid} 已 closed；交付物引用见 done 审计", task)
         self._revoke(tid, task)
         return "merged"
 
@@ -748,6 +757,14 @@ class GateDeliveryService(GateVerifyService):
         过载口径不变）；ag-9a680b 脏面三形明细走专用有界 note（入参自带
         20 行上限）显式抬帽至 _DIRTY_NOTE_TAIL。"""
         now, msg = self._now(), None
+        # Req: F207 (F63) 交付失败 blocked 终态邮件正文＝会话行同文（必达
+        # 独立于 dispatcher 登记——body 在登记判定外构造）
+        body = (f"任务 {tid} 交付失败（{error}）——已 blocked"
+                "（非质量问题，不计连败）；核对远端/网络后重派或取消")
+        if conflict_files:
+            body += "；冲突文件: " + ", ".join(conflict_files)
+        if note:
+            body += "；" + str(note)[:note_cap]
         with self._store.uow():
             fresh = self._store.get_task(tid)
             nd = dataclasses.replace(
@@ -764,18 +781,14 @@ class GateDeliveryService(GateVerifyService):
             self._store.append_event(self._ev(
                 now, "gate", "delivery_failed", tid, detail))
             if self._msg is not None and task.dispatcher_sid:
-                body = (f"任务 {tid} 交付失败（{error}）——已 blocked"
-                        "（非质量问题，不计连败）；核对远端/网络后重派或取消")
-                if conflict_files:
-                    body += "；冲突文件: " + ", ".join(conflict_files)
-                if note:
-                    body += "；" + str(note)[:note_cap]
                 msg, _ = self._msg.record(
                     ts_ms=now, from_sid="gate", to_sid=task.dispatcher_sid,
                     task_id=tid, kind="result", body=body,
                     dedup_key=f"transition:{tid}:blocked:{now}")
         if msg is not None:
             self._msg.dispatch(msg.id)
+        if self._msg is not None:
+            self._msg.mail_transition(tid, "blocked", body, task)
         return "blocked"
 
     def _finish_delivered(self, tid, sha, base, attempt):
@@ -783,7 +796,8 @@ class GateDeliveryService(GateVerifyService):
         →merged→closed 两跳同事务（tasksvc._deliver_ok 同款）＋撤牌回收；
         base=None＝崩溃窗口补终态（保留在案基线与尝试计数）。Req: F144
         closed ts=merged+1ms＋merged 窗双通道（result→disp＋milestone→worker
-        ，v2 同款）＋delivery.delivered_at 落账。"""
+        ，v2 同款）＋delivery.delivered_at 落账。Req: F207 (F63) 门尾结算后
+        终态邮件双呼（60s 窗吞门尾邻对）。"""
         now, msgs = self._now(), []
         with self._store.uow():
             fresh = self._store.get_task(tid)
@@ -826,6 +840,13 @@ class GateDeliveryService(GateVerifyService):
                         dedup_key=f"transition:{tid}:{kind}:{ts_ms}")[0])
         for m in msgs:
             self._msg.dispatch(m.id)
+        if self._msg is not None:
+            self._msg.mail_transition(
+                tid, "merged",
+                f"任务 {tid} merged @{sha[:7]} local=synced——沉淀: "
+                "聚本任务 note/task page 走 knowledge ingest", task)
+            self._msg.mail_transition(
+                tid, "closed", f"任务 {tid} 已 closed；commit={sha}", task)
         self._revoke(tid, task)
         return "merged"
 

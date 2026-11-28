@@ -52,6 +52,7 @@ from agorad.gatedelivery import GateDeliveryService
 from agorad.gateverify import DiskArtifactSink
 from agorad.gitstore import BACKEND as GIT_BACKEND, GitStore
 from agorad.healthsvc import HealthService
+from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
 from agorad.messaging import MessagingService
 from agorad.storage import Storage
 from agorad.tasksvc import TaskService
@@ -525,6 +526,15 @@ class V3Stack:
         self.storage = _select_storage(self.home, backend, injector)
         repo = SerialRepo(self.storage, self.write_lock)
         self.repo = repo
+        if emailer is None and (pathlib.Path(self.home) / ".agora"
+                                / "email.json").is_file():
+            # Req: F207 邮件三件生产装配：email.json 在案即接线（缺省 None
+            # 不变＝F5 opt-in）；escalate 静默类（healthsvc）与终态必达
+            # （messaging.mail_transition）共用同一外呼闭包（审计 actor=
+            # health 经 repo 落账，v2 main 同款单实现）
+            def _emailer(tid, body):
+                return send_email(self.home, repo, tid, body)
+            emailer = _emailer
         # Req: F184/F191 harness 分流面：dispatch（tasksvc create）/health
         # （session/alive）/messaging（inject×3）经本面按 harness/sid 路由；
         # self.oc 保持原生 oc（doctor models/oc_version 面照旧）。
@@ -535,7 +545,7 @@ class V3Stack:
                     else MessageFileExporter(self.home))
         self.messaging = MessagingService(
             repo, face, home=self.home, clock=self.clock, injector=injector,
-            exporter=exporter)
+            exporter=exporter, mailer=emailer)  # Req: F207 (F63) 终态邮件缝
         self.auth = AuthService(repo, home=self.home, clock=self.clock,
                                 oc=face)
         self.timers = TimerService(repo, self.messaging, clock=self.clock,
