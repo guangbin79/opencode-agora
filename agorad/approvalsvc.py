@@ -160,6 +160,10 @@ class ApprovalService:
                     "conflict",
                     f"{task.id}: 任务已终态"
                     f"（{live.state if live else '?'}）——不再受理 approval")
+            if not live.dispatcher_sid:  # OCR round2：未派发任务无收件人
+                raise ContractError(
+                    "conflict",
+                    f"{task.id}: 任务未派发——无 dispatcher 可收审批请求")
             if key is not None:
                 hit = self._for_key(task.id, key)
                 if hit is not None:
@@ -256,33 +260,37 @@ class ApprovalService:
                 task_id=fresh.task_id, kind="approval",
                 body=self._reply_body(settled, reason),
                 dedup_key=f"approval:{settled.id}")
-            siblings = (self._cascade(fresh.requester_sid, settled.id,
-                                      now, actor_sid)
-                        if terminal is ApprovalState.REJECTED else [])
+            siblings, sibling_msgs = (
+                self._cascade(fresh.requester_sid, settled.id, now,
+                              actor_sid)
+                if terminal is ApprovalState.REJECTED else ([], []))
             self._store.append_event(self._ev(
                 now, actor_sid, EV_DECIDED, fresh.task_id,
                 {"approval": settled.id, "decision": terminal.value,
                  "siblings": [s.id for s in siblings]}))
         self._msg.dispatch(msg.id)  # 提交后 WAKE 回流 requester
+        for m in sibling_msgs:  # 兄弟通知同走在线注入（OCR round2：勿只落账）
+            self._msg.dispatch(m.id)
         return msg
 
     def _cascade(self, requester_sid, primary_id, now_ms, actor_sid):
         """reject 族同 session 其余 pending 连带显式记档（设计 §7；approve
-        无连带——approved 决议不牵连同 session 其他请求）。身处调用方 UoW。
-        兄弟行随主决事件一并记档（siblings 键），各自消息 dedup 独立。"""
+        无连带——approved 决议不牵连同 session 其他请求）。身处调用方
+        UoW；返回 (连带行, 消息)——消息由调用方提交后逐条 dispatch。"""
         rows = [x for x in self._store.approvals_pending_for_session(
             requester_sid) if x.id != primary_id]
-        out = []
+        out, msgs = [], []
         for ap in rows:
             sib = approval_transition(
                 ap, ApprovalState.REJECTED_SIBLING, now_ms=now_ms)
             self._store.upsert_approval(sib)
-            self._msg.record(
+            m, _ = self._msg.record(
                 ts_ms=now_ms, from_sid="agorad", to_sid=requester_sid,
                 task_id=ap.task_id, kind="approval",
                 body=self._state_body(sib), dedup_key=f"approval:{ap.id}")
             out.append(sib)
-        return out
+            msgs.append(m)
+        return out, msgs
 
     # ---- 扫描（对账/孤儿/过期；节奏归装配线程）----
 
@@ -410,6 +418,7 @@ class ApprovalService:
                     now, "agorad", EV_EXPIRED, fresh.task_id,
                     {"approval": fresh.id}))
                 siblings = []
+                sib_msgs = []
                 for sib in self._store.approvals_pending_for_session(
                         fresh.requester_sid):
                     if sib.id == fresh.id:
@@ -417,17 +426,20 @@ class ApprovalService:
                     done = approval_transition(
                         sib, ApprovalState.EXPIRED_SIBLING, now_ms=now)
                     self._store.upsert_approval(done)
-                    self._msg.record(
+                    m, _ = self._msg.record(
                         ts_ms=now, from_sid="agorad",
                         to_sid=fresh.requester_sid, task_id=sib.task_id,
                         kind="approval", body=self._state_body(done),
                         dedup_key=f"approval:{sib.id}")
+                    sib_msgs.append(m)
                     self._store.append_event(self._ev(
                         now, "agorad", EV_EXPIRED, sib.task_id,
                         {"approval": sib.id, "sibling_of": fresh.id}))
                     siblings.append(sib.id)
                 n += 1 + len(siblings)
             self._msg.dispatch(primary.id)
+            for m in sib_msgs:  # 兄弟通知同走在线注入（OCR round2）
+                self._msg.dispatch(m.id)
         return n
 
     # ---- 内部 ----

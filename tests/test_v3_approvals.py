@@ -193,6 +193,14 @@ class TestContractValidation(_SvcBase):  # 断言1
             self.svc.request(WORKER, "worker", {"business_action": "x"})
         self.assertEqual(cm.exception.code, "invalid_argument")
 
+    def test_undispatched_task_rejected_structured(self):
+        # OCR round2：未派发任务无 dispatcher 收件人——结构化 409 非 500
+        # （root 是唯一能到此的请求者——permit 放行任何非终态任务）
+        self.seed_task(state="todo", dispatcher_sid=None, worker_sid=None)
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.req(actor=ROOT, role="root")
+        self.assertEqual(cm.exception.code, "conflict")
+
     def test_terminal_task_rejected(self):
         for state in ("merged", "closed", "cancelled"):
             self.seed_task(state=state)
@@ -377,6 +385,10 @@ class TestSiblings(_SvcBase):  # 同 session 连带（断言3）
                             for x in bodies))
         [ev] = self.events("approval_decided")
         self.assertEqual(ev.detail["siblings"], [a2])
+        # OCR round2：兄弟通知须在线注入（非只落账等 pull）
+        self.assertTrue(any(
+            c[1] == WORKER and f"approval {a2} rejected_sibling" in c[2]
+            for c in self.oc.calls))
 
     def test_expiry_cascades_expired_sibling(self):
         self.seed_task()
@@ -388,6 +400,10 @@ class TestSiblings(_SvcBase):  # 同 session 连带（断言3）
                       ApprovalState.EXPIRED)
         self.assertIs(self.storage.get_approval(a2).state,
                       ApprovalState.EXPIRED_SIBLING)
+        # OCR round2：连带过期通知须在线注入
+        self.assertTrue(any(
+            c[1] == WORKER and f"approval {a2} expired_sibling" in c[2]
+            for c in self.oc.calls))
 
 
 class TestExpiry(_SvcBase):  # 断言3
