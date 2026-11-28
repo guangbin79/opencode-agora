@@ -58,7 +58,8 @@ export function serveStub(opts: ServeOpts): Promise<StubServer> {
     sockets.add(s);
     s.on("close", () => sockets.delete(s));
   });
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    srv.on("error", reject); // listen 失败（fd 耗尽等）终态化 Promise——防永挂零诊断（B 册 R1）
     srv.listen(0, "127.0.0.1", () => {
       resolve({
         port: (srv.address() as AddressInfo).port,

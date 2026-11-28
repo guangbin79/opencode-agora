@@ -90,6 +90,16 @@ describe("ensureService 拉起三路径", () => {
     expect(Date.now() - t0).toBeLessThan(4000); // 注入短上限生效（真值 10s）
   });
 
+  test("拉起失败分类：node spawn 异步 error 事件吸收——python3 不可寻原样抛不炸宿主（源级锁）", async () => {
+    // Req: F194（B 册 R1：node spawn 失败＝异步 error 事件，无监听即 uncaughtException
+    // 炸宿主——净化前的 Bun 专属 spawn 为同步抛、落 catch 面）。运行时挖空 PATH 对 bun 的
+    // spawn 解析无效（解析走进程真实 env，实测 stub 照常拉起），故按 F27 源级锁先例
+    // 锁形态；行为面以子进程真 PATH 挖空探针实证（见 .review-loop 证据）。
+    const src = readFileSync(fileURLToPath(new URL("lift.ts", import.meta.url)), "utf8");
+    expect(src).toContain('proc.on("error"'); // 监听在位＝异步失败被吸收
+    expect(src).toContain("if (spawnErr) throw spawnErr"); // 同步收敛原样抛
+  });
+
   test("没装分类：script 不存在→『未安装』", async () => {
     // Req: F4
     rmSync(sjPath(), { force: true });

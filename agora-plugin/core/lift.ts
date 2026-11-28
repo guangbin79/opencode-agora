@@ -111,8 +111,16 @@ export async function ensureService(
     stdio: ["ignore", "ignore", "ignore"],
   });
   proc.unref(); // node 须显式 unref 才允许父进程先退（bun 的 detached 语义自带此行为）
+  let spawnErr: Error | null = null;
+  proc.on("error", (e) => {
+    // node 的 spawn 失败（python3 不在 PATH 等）＝异步 error 事件而非同步抛（净化前的
+    // Bun 专属 spawn 为同步抛、落 fresh() 的 catch）；无监听即 uncaughtException 炸宿主——
+    // 吸收后由下方循环首查快速收敛，原样重抛＝与净化前同形（Req: F194，B 册 R1）。
+    spawnErr = e instanceof Error ? e : new Error(String(e));
+  });
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    if (spawnErr) throw spawnErr; // 拉起即失败：不等死线，原样抛（无子进程，无残留可杀）
     port = readPort(home);
     if (port !== null && (await probe(port))) return { port, proc };
     if (Date.now() >= deadline) {
