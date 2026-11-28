@@ -44,10 +44,10 @@ class TestEntities(unittest.TestCase):
             "dispatcher_sid", "worker_sid", "created_ms", "updated_ms",
             "fail_streak", "cancel_reason", "after", "waiting_on",
             "client_key", "last_seen_ms", "project_dir", "target_branch",
-            "env_dir", "env_base", "commit", "rebased_from", "verify",
-            "verify_pending", "verify_base_exempt", "review_cmd",
+            "env_dir", "env_base", "commit", "rebased_from", "usage",
+            "verify", "verify_pending", "verify_base_exempt", "review_cmd",
             "delivery", "gate", "probe", "blocked_reason",  # Req: F130
-            "legacy_extra_json"})
+            "legacy_extra_json"})  # usage＝Req: F211 (F57) 经济投影
 
     def test_value_object_field_sets(self):
         expect = {

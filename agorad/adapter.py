@@ -112,10 +112,10 @@ def _delivery_row(d):
 
 
 def task_row(t):
-    """domain.Task→v2 board 行：白名单 15 键条件投影＋verify_budget（F126）。
+    """domain.Task→v2 board 行：白名单 16 键条件投影＋verify_budget（F126）。
 
-    shortcut: usage（F57 经济投影）v3 Task 无字段不投影——v2 行键条件在场所
-    以合法；T13a 装配若补采 F57 usage 再经行扩展入白名单。
+    usage＝Req: F211 (F57) 经济投影：行内 dict 原样带、缺席行不投影（v2
+    report.full_view 同口径——采集点见 gateverify._collect_usage）。
     """
     gate = t.gate
     row = {
@@ -127,6 +127,8 @@ def task_row(t):
         "delivery": None if t.delivery is None else _delivery_row(t.delivery),
         "waiting_on": t.waiting_on,
         "review_fail_streak": gate.review_fail_streak}
+    if t.usage is not None:
+        row["usage"] = t.usage  # Req: F211 (F57) 行内 dict 原样带
     if gate.gate_resource is not None:
         row["gate_resource"] = gate.gate_resource  # 瞬态投影原样（F116）
     if gate.gate_artifact is not None:
@@ -189,6 +191,8 @@ def task_row_detail(t):
         row["rebased_from"] = t.rebased_from  # v2 受理清位写 None 在键
     elif t.rebased_from is not None:
         row["rebased_from"] = t.rebased_from
+    if t.usage is not None:  # Req: F211 (F57) v2 detail＝账本行全量含 usage
+        row["usage"] = t.usage
     if t.gate.gate_resource is not None:
         row["gate_resource"] = t.gate.gate_resource
     if t.gate.gate_artifact is not None:

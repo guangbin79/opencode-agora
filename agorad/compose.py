@@ -25,8 +25,8 @@ fail-closed）；本切片无 daemon/env/config 生产开关。
 
 边界：timer/approval 服务本体归 T14/T16（传输层占位）；真实 OpenCode
 接线归 T17；wiki 任务页常驻渲染（v2 page_writer 面）不在本任务断言面
-（§8 任务页可从库重建，T13b/T17 再议）；verify 卫生闸（F99）与 usage
-经济投影（F57）v3 服务面未铺，doctor.findings 恒空/行键缺席（F141 已注）。
+（§8 任务页可从库重建，T13b/T17 再议）；verify 卫生闸（F99）v3 服务面
+未铺，doctor.findings 恒空（usage 经济投影 F57 已随 Req: F211 铺就）。
 """
 import dataclasses
 import json
@@ -631,7 +631,8 @@ class V3Stack:
             infra_grace_ms=self._infra_grace_ms,  # Req: F130 宽限兜底
             roster_path=str(pathlib.Path(home) / ".agora" / "ignore.roster"),
             resources=self.gate_resources,  # Req: F206 F116 车道真闸
-            spawn_tracker=self.spawns)  # P0-1：与真 Gitx 同登记簿
+            spawn_tracker=self.spawns,  # P0-1：与真 Gitx 同登记簿
+            usage_reader=face)  # Req: F211 (F57) oc 用量读面（HarnessRouter 按 sid 分流）
         self.recover = Recover(repo, face, gitx, self.auth, self.messaging,
                                home=self.home, clock=self.clock)
         self.health = HealthService(repo, face, self.messaging, clock=self.clock,

@@ -245,6 +245,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F206 v3 门并行与门看门狗平移——F112/F116 车道池＋跨进程资源闸＋P0-1 看门狗（2026-11-29，ag-36275e） → entries/F206.md
 - F207 邮件三件＋F125 通知引用平移到 v3（2026-11-29，ag-aca28e） → entries/F207.md
 - F210 v3 T16 approvals 服务本体＋git 对象族＋端点接线（2026-11-29，ag-724763） → entries/F210.md
+- F211 v3 切换 1.4：F57 usage 经济投影平移（2026-11-29，ag-85489f） → entries/F211.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
 - ag-6099ba 并发附牌单飞——cred 拉取在途共享，灭空窗无牌拒（2026-11-05，ag-fc5db0 丢投实证根修） → entries/ag-6099ba.md
 - ag-830b1b gate verify 输出管道解码加固——errors=replace（2026-11-02，ag-fa17e4 三轮门崩根因收编） → entries/ag-830b1b.md

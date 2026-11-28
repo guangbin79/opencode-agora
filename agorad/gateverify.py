@@ -241,6 +241,16 @@ class LaneResources(typing.Protocol):
     def acquire(self, repo_dir): ...
 
 
+class UsageReader(typing.Protocol):
+    """Req: F211 (F57) — oc 用量读面（access/oc.py messages 同源；compose
+    注 HarnessRouter 按 sid 分流）。缺省 None＝采集面缺席（等价读面不可
+    达：跳过不崩、usage 键缺席）。采集只识 oc 形状（tokens 域）：pi 投影
+    域对齐可采集；dsh 投影（usage={inputTokens,...}）不互识＝v2 等价
+    静默缺席（域对齐归后续单——评审环三分册裁定）。"""
+
+    def messages(self, sid) -> list: ...
+
+
 class AnchorReader(typing.Protocol):
     """评审锚读取（access.anchors.read_anchor 同形）：双件齐全且 HEAD 一致
     返回 {"head","base","clean"}，否则 None。"""
@@ -354,7 +364,8 @@ class GateVerifyService:
                  verify_profiles=None, timers=None,
                  infra_grace_ms=1_800_000,
                  resources: LaneResources | None = None,
-                 spawn_tracker: SpawnTracker | None = None):
+                 spawn_tracker: SpawnTracker | None = None,
+                 usage_reader: UsageReader | None = None):  # Req: F211 (F57)
         self._store, self._gitx, self._runner = store, gitx, runner
         self._msg, self._tasksvc = messaging, tasksvc
         self._timers = timers  # Req: F145 门体终态路径自动取消 pending timer
@@ -363,6 +374,7 @@ class GateVerifyService:
         self._home = str(home)
         self._clock = clock or (lambda: epoch_ms(time.time()))
         self._injector = injector
+        self._usage_reader = usage_reader  # Req: F211 (F57) 用量采集读面
         if injector is not None:
             for name in FAILPOINTS:
                 injector.register(name)
@@ -455,6 +467,8 @@ class GateVerifyService:
             return self._deny_anchor(tid, "anchor", f"任务 {tid} 合并前置失败："
                                      "评审环未绿——修复 blocker/high 后重新 "
                                      "post(done, commit)")
+        # Req: F211 (F57) oc 可失败原语先于事务：败则零账面（v2 gate 同位）
+        usage = self._collect_usage(worker_sid)
         now, raced = self._now(), None
         with self._store.uow():
             fresh = self._store.get_task(tid)
@@ -464,12 +478,54 @@ class GateVerifyService:
             else:
                 task = task_transition(fresh, "done", now_ms=now)
                 task = dataclasses.replace(task, commit=c, rebased_from=None)
+                if usage is not None:  # Req: F211 与终态同 UoW（§5 崩溃恢复原子）
+                    task = dataclasses.replace(task, usage=usage)
                 self._store.upsert_task(task)
                 self._store.append_event(self._ev(now, worker_sid, "done", tid,
                                                   {"commit": c}))
         if raced is not None:
             return self._deny(tid, "state", raced)
         return "accepted"
+
+    def _collect_usage(self, worker_sid):
+        """Req: F211 (F57) done 受理点 token 用量采集：v2 core/gate.py
+        _collect_usage 平移（口径逐行对齐）——assistant 消息 tokens/cost
+        求和落行。
+
+        usage={input,output,reasoning,cache_read,cache_write,cost:float,msgs}
+        （msgs＝全消息数）；读面缺席/异常/空会话/无 assistant→None＝usage
+        键缺席——经济性数据永不阻塞验收门；/message 单页缺省 50 条＝长会话
+        用量已知低估（v2 同注记）。"""
+        if self._usage_reader is None:
+            return None
+        try:
+            msgs = self._usage_reader.messages(worker_sid)
+        except Exception:  # 降级缺席照受理（含旧注入面无 messages）
+            return None
+        if not msgs:
+            return None
+        usage = {"input": 0, "output": 0, "reasoning": 0, "cache_read": 0,
+                 "cache_write": 0, "cost": 0.0, "msgs": len(msgs)}
+
+        def _num(v, zero):
+            return v if isinstance(v, (int, float)) else zero  # 值漂移该字段按 0 计，采集不炸
+
+        seen = False
+        for m in msgs:
+            if not isinstance(m, dict) or m.get("type") != "assistant":
+                continue
+            tk = m.get("tokens")
+            if not isinstance(tk, dict):  # 形状漂移守卫：该条不计，采集不炸
+                continue
+            seen = True
+            for k in ("input", "output", "reasoning"):
+                usage[k] += _num(tk.get(k), 0)
+            cache = tk.get("cache")
+            if isinstance(cache, dict):
+                usage["cache_read"] += _num(cache.get("read"), 0)
+                usage["cache_write"] += _num(cache.get("write"), 0)
+            usage["cost"] += _num(m.get("cost"), 0.0)
+        return usage if seen else None  # 无 assistant＝无计量，不设键
 
     def _open_children(self, worker_sid):
         return [x.id for x in self._store.tasks_all()

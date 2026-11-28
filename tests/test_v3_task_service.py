@@ -11,7 +11,9 @@ dependency_failed/二次确认）；8 task_wait（F124：仅 running/成环报�
 终态立即 resolved 双消息/CAS 清除）；9 reverify＋task_deliver 三 outcome；
 10 迁移联动消息同 UoW（崩溃注入零半态）；11 last_seen 批量窗（不逐调用
 独立写事务，PRAGMA data_version 计证）；12 架构守卫在 test_architecture.py
-（tasksvc 分层锁＋SQL 圈禁自动覆盖）。gitx/oc 按桩约定注入；FaultInjector/
+（tasksvc 分层锁＋SQL 圈禁自动覆盖）；13 F57 usage 经济投影（Req: F211：
+done 受理点采集落行＋board full_view 投影/按 model 分桶——v2 core/gate.py
+＋core/report.py A 类锚平移，四象限；git 后端专属类）。gitx/oc 按桩约定注入；FaultInjector/
 临时 home 复用 v3_harness；消息面接真 MessagingService（Notifier Protocol
 结构化满足的活证）。
 """
@@ -21,9 +23,12 @@ import os
 import stat
 import unittest
 
+from agorad import adapter
 from agorad import domain
 from agorad.contracts import ContractError
 from agorad.domain import Credential, DeliveryState, GateState, VerifySpec
+from agorad.gateverify import DoneReject, GateVerifyService
+from agorad.gitstore import GitStore
 from agorad.messaging import MessagingService
 from agorad.storage import Storage
 from agorad.tasksvc import TaskService
@@ -82,8 +87,13 @@ class GitxStub:
         self.branches = {"v3-runtime", "main"}
         self.shas = {"v3-runtime": "b" * 40, "main": "a" * 40}
         self.ancestors = set()  # {(ancestor, descendant)}
+        self.contained = set()  # {(commit, branch)} Req: F211 accept_done vacuous 探针面
         self.calls = []
         self.built, self.removed = set(), set()
+
+    def contains(self, project_dir, commit, branch=None):
+        self.calls.append(("contains", commit, branch))
+        return (commit, branch) in self.contained
 
     def symref(self, project_dir):
         self.calls.append(("symref", project_dir))
@@ -139,6 +149,8 @@ class OcStub:
         self.created = []
         self.injects = []
         self.fail = False
+        self.msgs = []  # Req: F211 (F57) 用量读面脚本（缺省空＝降级缺席不设 usage）
+        self.msgs_fail = False  # 读面不可达（负路径象限）
 
     def create(self, env, boot, title=None, model=None):
         if self.fail:
@@ -146,6 +158,11 @@ class OcStub:
         sid = f"ses-w{len(self.created) + 1}"
         self.created.append((sid, env, title, model))
         return sid
+
+    def messages(self, sid):  # Req: F211 oc 用量读面（access/oc.py 同源）
+        if self.msgs_fail:
+            raise RuntimeError("oc down")
+        return list(self.msgs)
 
     def inject(self, sid, text, model=None):
         self.injects.append((sid, text))
@@ -853,6 +870,184 @@ class TestReviewLoopFixes(_Base):
         self.svc.dispatch(tid, DISPATCHER, "dispatcher")
         p = self.home.credentials / f"{tid}.token"
         self.assertEqual(_mode(p), 0o600)
+
+
+class TestUsageProjection(unittest.TestCase):  # 断言13：Req: F211（F57 usage 经济投影）
+    """A 类锚移植（Req: F211）：test_core_gate.py usage 采集三例＋
+    test_core_report.py full_view 投影/缺席段（v2 行为真源，禁改 v2）→
+    v3 等价锚。四象限：正常（stub 用量→受理点采集落行→board full_view
+    投影→按 model 分桶 stats 出值）；负路径（无用量＝键缺席合法；读面
+    不可达跳过不崩受理）；崩溃恢复（update-ref 崩窗注入→done 迁移与
+    usage 同一 git 提交、零半态）；幂等（二次 done 防重入门拒、usage 不
+    变；reopen 续修再结算＝重采集替换非累计）。
+
+    后端＝git（TaskUsageProjection 专属裁定）：usage 走 gitstore asdict
+    自动携带（边界不改 SQLite——固定列集不携带，Phase 4 随删）；采集点
+    ＝gateverify/gatedelivery 两 done 受理位（v2 core/gate.py 同位平移，
+    任务页「tasksvc 采集」按 v2 源码实测改判——tasksvc 无 done 受理面）。
+    """
+
+    C, E = "c" * 40, "e" * 40
+
+    def setUp(self):
+        self.home = harness.TempAgoraHome()
+        self.addCleanup(self.home.cleanup)
+        self.injector = harness.FaultInjector()
+        for fp in ("write-object", "write-tree", "commit-tree", "update-ref",
+                   "memory-publish"):  # gitstore 全 failpoint 注册（崩溃象限用 update-ref）
+            self.injector.register(fp)
+        self.clock = FakeClock()
+        self.storage = GitStore(self.home.state, injector=self.injector)
+        self.gitx = GitxStub()
+        self.oc = OcStub()
+        self.messaging = MessagingService(
+            self.storage, self.oc, home=str(self.home.path),
+            clock=self.clock, injector=self.injector)
+        self.svc = TaskService(
+            self.storage, self.gitx, self.oc, messaging=self.messaging,
+            home=str(self.home.path), clock=self.clock)
+        self.gate = GateVerifyService(
+            self.storage, self.gitx, lambda env, cmd, **kw: (0, ""),
+            messaging=self.messaging, tasksvc=self.svc,
+            anchors=lambda env: {"head": self.C, "base": self.E,
+                                 "clean": True},
+            home=str(self.home.path), clock=self.clock,
+            usage_reader=self.oc)  # Req: F211 oc 用量读面注入
+
+    def seed_done_candidate(self, tid="t1", **over):
+        return self.seed(tid, state="running", worker_sid=WORKER,
+                         env_dir=f"/tmp/envs/{tid}", env_base=self.E, **over)
+
+    def seed(self, tid, **over):
+        row = dict(id=tid, state="todo", title=tid, goal="g",
+                   project_dir="/repo", target_branch="v3-runtime",
+                   dispatcher_sid=DISPATCHER, root_sid=DISPATCHER,
+                   chain_depth=1, created_ms=1, updated_ms=1,
+                   verify=VerifySpec(cmd="true", state="registered",
+                                     registered_by=DISPATCHER,
+                                     registered_at_ms=1))
+        row.update(over)
+        task = domain.Task(**row)
+        with self.storage.uow():
+            self.storage.upsert_task(task)
+        return tid
+
+    def board(self):
+        return adapter.board_full(
+            {t.id: t for t in self.storage.tasks_all()},
+            self.storage.events_all())
+
+    def test_accept_records_usage_sum(self):  # v2 test_core_gate.py:592 段平移
+        self.oc.msgs = [
+            {"type": "user"},
+            {"type": "assistant",
+             "tokens": {"input": 10, "output": 5, "reasoning": 2,
+                        "cache": {"read": 7, "write": 3}}, "cost": 0.5},
+            {"type": "assistant",
+             "tokens": {"input": 1, "output": 2, "reasoning": 0,
+                        "cache": {"read": 1, "write": 0}}, "cost": 0.25},
+        ]
+        tid = self.seed_done_candidate()
+        self.assertEqual(self.gate.accept_done(tid, WORKER, self.C), "accepted")
+        want = {"input": 11, "output": 7, "reasoning": 2,
+                "cache_read": 8, "cache_write": 3, "cost": 0.75,
+                "msgs": 3}  # assistant 求和＋全消息计数
+        self.assertEqual(self.storage.get_task(tid).usage, want)
+        fresh = GitStore(self.home.state)  # 字段随版本族携带＋重放还原
+        self.assertEqual(fresh.get_task(tid).usage, want)
+
+    def test_board_full_projects_usage_and_stats(self):  # v2 report:111/141 段
+        self.oc.msgs = [{"type": "assistant", "tokens": {"input": 5}, "cost": 1}]
+        tid = self.seed_done_candidate(model="glm-5.3")
+        self.gate.accept_done(tid, WORKER, self.C)
+        v = self.board()
+        self.assertEqual(v["tasks"][tid]["usage"],
+                         {"input": 5, "output": 0, "reasoning": 0,
+                          "cache_read": 0, "cache_write": 0, "cost": 1.0,
+                          "msgs": 1})  # 行内 dict 原样带
+        self.assertIn("usage", adapter.task_row_detail(
+            self.storage.get_task(tid)))  # v2 detail＝全字段行含 usage
+        self.assertEqual(v["stats"]["glm-5.3"]["tasks"], 1)  # F57 分桶出值
+        self.seed("t2", state="todo")  # 无用量行键缺席合法（v2 sparse 段）
+        self.assertNotIn("usage", self.board()["tasks"]["t2"])
+
+    def test_accept_survives_reader_down(self):  # v2 test_core_gate.py:609 段
+        self.oc.msgs_fail = True
+        tid = self.seed_done_candidate()
+        self.assertEqual(self.gate.accept_done(tid, WORKER, self.C), "accepted")
+        self.assertIsNone(self.storage.get_task(tid).usage)  # 经济性数据不阻塞验收门
+
+    def test_usage_scalar_drift_degrades_to_zero(self):  # v2 :619 段平移
+        self.oc.msgs = [{"type": "assistant",
+                         "tokens": {"input": "123", "output": 5},
+                         "cost": "0.5"}]  # 值类型漂移（F56 同族形状漂移）
+        tid = self.seed_done_candidate()
+        self.assertEqual(self.gate.accept_done(tid, WORKER, self.C), "accepted")
+        self.assertEqual(self.storage.get_task(tid).usage,
+                         {"input": 0, "output": 5, "reasoning": 0,
+                          "cache_read": 0, "cache_write": 0, "cost": 0.0,
+                          "msgs": 1})  # 漂移字段按 0 计不炸
+
+    def test_settle_crash_zero_half_state(self):  # 崩溃恢复象限：同事务原子
+        self.oc.msgs = [{"type": "assistant", "tokens": {"input": 5}, "cost": 1}]
+        tid = self.seed_done_candidate()
+        self.injector.arm("update-ref", "before")  # 对象已写、journal ref 未推
+        with self.assertRaises(harness.FaultInjected):
+            self.gate.accept_done(tid, WORKER, self.C)
+        t = self.storage.get_task(tid)
+        self.assertEqual((t.state, t.usage), ("running", None))  # 零半态
+        self.assertNotIn("done", [e.event for e in
+                                  self.storage.events_for_task(tid)])
+        self.injector.disarm("update-ref")
+        self.assertEqual(self.gate.accept_done(tid, WORKER, self.C), "accepted")
+        self.assertEqual(self.storage.get_task(tid).usage["input"], 5)
+
+    def test_double_done_denied_usage_unchanged(self):  # 幂等象限
+        self.oc.msgs = [{"type": "assistant", "tokens": {"input": 5}, "cost": 1}]
+        tid = self.seed_done_candidate()
+        self.gate.accept_done(tid, WORKER, self.C)
+        self.oc.msgs = [{"type": "assistant", "tokens": {"input": 99}, "cost": 9}]
+        self.assertIsInstance(self.gate.accept_done(tid, WORKER, self.C),
+                              DoneReject)  # 防重入门：state 拒
+        self.assertEqual(self.storage.get_task(tid).usage["input"], 5)  # 不重复累计
+
+    def test_reopen_recollect_replaces_not_accumulates(self):  # 幂等象限
+        self.oc.msgs = [{"type": "assistant", "tokens": {"input": 5}, "cost": 1}]
+        tid = self.seed_done_candidate()
+        self.gate.accept_done(tid, WORKER, self.C)
+        self.svc.transition(tid, "reopened", actor="gate")
+        self.svc.transition(tid, "running", actor=WORKER)
+        self.oc.msgs = [{"type": "assistant", "tokens": {"input": 2}, "cost": 0.5}]
+        self.assertEqual(self.gate.accept_done(tid, WORKER, self.C), "accepted")
+        u = self.storage.get_task(tid).usage
+        self.assertEqual((u["input"], u["cost"], u["msgs"]),
+                         (2, 0.5, 1))  # 重采集替换非累计
+
+
+class TestUsageProjectionSqliteBoundary(_Base):  # 断言13b：Req: F211 B 册 W2 边界锁
+    """SQLite 后端边界锁：固定列集不携带 usage（F211 ⑤「不改 SQLite」
+    裁定）——done 受理必须成功且 usage 优雅缺席（None）。防未来把
+    usage 加进 _TASK_SCALARS 而漏加 DDL 列（IntegrityError 炸受理面）。"""
+
+    C, E = "c" * 40, "e" * 40
+
+    def setUp(self):
+        super().setUp()
+        self.gate = GateVerifyService(
+            self.storage, self.gitx, lambda env, cmd, **kw: (0, ""),
+            messaging=self.messaging, tasksvc=self.svc,
+            anchors=lambda env: {"head": self.C, "base": self.E,
+                                 "clean": True},
+            home=str(self.home.path), clock=self.clock,
+            usage_reader=self.oc)  # Req: F211 采集面照常注入
+
+    def test_sqlite_accept_done_succeeds_usage_absent(self):
+        self.oc.msgs = [{"type": "assistant", "tokens": {"input": 5}, "cost": 1}]
+        tid = self.seed("ag-u1", state="running", worker_sid=WORKER,
+                        env_dir="/tmp/envs/ag-u1", env_base=self.E)
+        self.assertEqual(self.gate.accept_done(tid, WORKER, self.C), "accepted")
+        t = self.storage.get_task(tid)
+        self.assertEqual((t.state, t.usage), ("done", None))  # 列集白名单＝优雅缺席
 
 
 if __name__ == "__main__":

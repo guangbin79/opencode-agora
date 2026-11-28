@@ -560,8 +560,8 @@ class TestLegacyRoutes(_Base):  # 断言3
         self.assertEqual(sorted(b), GOLDEN["board_full_view"]["top_keys"])
         fields = set(b["tasks"][tid])
         golden = set(GOLDEN["board_full_view"]["task_fields"])
-        # verify_budget＝F126 适配层白名单扩展键；usage/gate_artifact/
-        # gate_resource＝v3 无字段或条件键（F141 shortcut 注在案）
+        # verify_budget＝F126 适配层白名单扩展键；usage（Req: F211 采集后
+        # 条件键）/gate_artifact/gate_resource＝条件键（缺席合法）
         cond = {"usage", "gate_artifact", "gate_resource"}
         self.assertLessEqual(fields, golden | {"verify_budget"})
         self.assertLessEqual(golden - cond, fields | {"verify_budget"})

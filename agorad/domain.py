@@ -167,6 +167,10 @@ class Task:
     env_base: str | None = None  # 评审链根锚（F111）
     commit: str | None = None
     rebased_from: str | None = None  # 崩溃重排后原 sha 留痕（F32）
+    # Req: F211 (F57) done 受理点经济投影：{input,output,reasoning,cache_read,
+    # cache_write,cost:float,msgs}（assistant 求和＋全消息数）；采集失败/
+    # 空会话/无 assistant＝None 键缺席——经济性数据永不阻塞验收门
+    usage: dict | None = None
     verify: VerifySpec = dataclasses.field(default_factory=VerifySpec)
     verify_pending: bool = False
     verify_base_exempt: bool = False

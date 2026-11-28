@@ -216,7 +216,8 @@ class GateDeliveryService(GateVerifyService):
                  verify_profiles=None, quick_max_files=3, quick_max_lines=30,
                  lock_wait_s=300.0, roster_path="", timers=None,
                  infra_grace_ms=1_800_000,
-                 resources=None, spawn_tracker=None):  # Req: F206 透传
+                 resources=None, spawn_tracker=None,  # Req: F206 透传
+                 usage_reader=None):  # Req: F211 (F57) 透传基类
         super().__init__(store, gitx, runner, messaging=messaging,
                          tasksvc=tasksvc, anchors=anchors, artifacts=artifacts,
                          home=home, clock=clock, injector=injector,
@@ -224,7 +225,8 @@ class GateDeliveryService(GateVerifyService):
                          verify_ceiling=verify_ceiling,
                          verify_profiles=verify_profiles, timers=timers,
                          infra_grace_ms=infra_grace_ms,  # Req: F130
-                         resources=resources, spawn_tracker=spawn_tracker)
+                         resources=resources, spawn_tracker=spawn_tracker,
+                         usage_reader=usage_reader)  # Req: F211 (F57)
         self._quick_max_files = quick_max_files
         self._quick_max_lines = quick_max_lines
         self._lock_wait_ms = max(0.0, float(lock_wait_s)) * 1000
@@ -267,6 +269,8 @@ class GateDeliveryService(GateVerifyService):
             return self._deny(tid, "children", "嵌套子任务未结案——等待 "
                             "result 回传，或由你取消子任务；成功/有意跳过后"
                             "再 post(done)")
+        # Req: F211 (F57) oc 可失败原语先于事务：败则零账面（v2 gate 同位）
+        usage = self._collect_usage(worker_sid)
         now, raced = self._now(), None
         with self._store.uow():
             fresh = self._store.get_task(tid)
@@ -274,6 +278,8 @@ class GateDeliveryService(GateVerifyService):
                 raced = f"任务 {tid} 当前 {fresh.state} 非 running——仅 running 受理 done"
             else:
                 task = task_transition(fresh, "done", now_ms=now)  # 零提交
+                if usage is not None:  # Req: F211 与终态同 UoW（§5 崩溃恢复原子）
+                    task = dataclasses.replace(task, usage=usage)
                 self._store.upsert_task(task)
                 self._store.append_event(self._ev(
                     now, worker_sid, "done", tid, {"note": ref[:200]}))
