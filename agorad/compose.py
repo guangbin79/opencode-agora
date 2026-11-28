@@ -553,7 +553,8 @@ class V3Stack:
                                    injector=injector)
         self.approvals = ApprovalService(repo, self.messaging,
                                          clock=self.clock,
-                                         injector=injector)  # Req: F210
+                                         injector=injector,
+                                         root_sid=ROOT_SID)  # Req: F210
         self.tasks = TaskService(repo, gitx, face, messaging=self.messaging,
                                  home=self.home, clock=self.clock,
                                  timers=self.timers)

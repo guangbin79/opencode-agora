@@ -480,6 +480,25 @@ class TestOrphans(_SvcBase):  # 孤儿五类（断言3）
         with self.assertRaises(ValueError):
             self.svc.orphan(WORKER, "bogus_reason")
 
+    def test_root_requester_not_orphaned_by_sweep(self):
+        # OCR round1：root 请求者不在任务归属面但 daemon 身份不 rebind——
+        # sweep 不得把 root 请求的 pending 误判 worker_rebind 静默孤儿化
+        # （root 牌生产恒在——本测试如实 seed 后判 sweep 零孤儿）
+        self.seed_task()
+        self.seed_cred(ROOT)
+        aid = self.req(actor=ROOT, role="root")["approval"]
+        self.assertEqual(self.svc.sweep(), 0)
+        self.assertIs(self.storage.get_approval(aid).state,
+                      ApprovalState.PENDING)
+
+    def test_key_idempotent_with_empty_reason(self):
+        # OCR round1：reason="" 幂等载荷归一（空串↔None 同键同载荷）
+        self.seed_task()
+        first = self.req(reason="", key="k1")
+        again = self.req(reason="", key="k1")
+        self.assertEqual(first["approval"], again["approval"])
+        self.assertEqual(len(self.storage.approvals_all()), 1)
+
 
 class TestCrashRecovery(_SvcBase):  # 崩窗（断言4）
 

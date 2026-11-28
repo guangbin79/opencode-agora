@@ -51,6 +51,8 @@ SESSION_PENDING_MAX = 8    # 每 session pending 上限（设计 §7 pending≥8
 BA_MAX = 256               # business_action 上限
 REASON_MAX = 2000          # reason 上限
 KEY_MAX = 200              # approval_key 上限
+ROOT_SID_DEFAULT = "root"  # 镜像 authsvc.ROOT_SID（分层禁 import——compose
+                           # 构造注入对齐单源；daemon 身份不参与 rebind 判定）
 TASK_TERMINAL = frozenset({"merged", "closed", "cancelled"})
 ORPHAN_REASONS = frozenset({"worker_rebind", "oc_restart", "task_cancel",
                             "session_deleted", "backend_unavailable"})
@@ -91,11 +93,13 @@ class ApprovalService:
 
     def __init__(self, store: ApprovalRepo, messaging: Notifier, *,
                  clock=None, injector=None,
-                 max_pending=SESSION_PENDING_MAX):
+                 max_pending=SESSION_PENDING_MAX,
+                 root_sid=ROOT_SID_DEFAULT):
         self._store, self._msg = store, messaging
         self._clock = clock or (lambda: epoch_ms(time.time()))
         self._injector = injector
         self._max_pending = max_pending
+        self._root_sid = root_sid
 
     # ---- approval_request ----
 
@@ -335,8 +339,10 @@ class ApprovalService:
             task = self._store.get_task(ap.task_id)
             if task is None or task.state in TASK_TERMINAL:
                 reason = "task_cancel"
-            elif ap.requester_sid not in (task.worker_sid,
-                                          task.dispatcher_sid):
+            elif (ap.requester_sid not in (task.worker_sid,
+                                           task.dispatcher_sid)
+                  and ap.requester_sid != self._root_sid):
+                # root 请求者恒在归属面外（daemon 身份不 rebind）——豁免
                 reason = "worker_rebind"
             elif ap.requester_sid not in sids:
                 reason = "session_deleted"
@@ -428,8 +434,11 @@ class ApprovalService:
 
     @staticmethod
     def _meta(task_id, ba, reason, timeout, key):
-        """metadata 白名单（设计 §7：不复制任意原生字段）——固定五键形。"""
-        return {"task": task_id, "business_action": ba, "reason": reason,
+        """metadata 白名单（设计 §7：不复制任意原生字段）——固定五键形；
+        reason 空串归一 None（与 _same_payload 重试侧同口径——OCR round1：
+        空串重试比 None 会误 409 破幂等）。"""
+        return {"task": task_id, "business_action": ba,
+                "reason": reason or None,
                 "timeout_seconds": timeout, "approval_key": key}
 
     def _for_key(self, task_id, key):
