@@ -54,8 +54,8 @@ def _entry_name(title, used):
 
 def split_doc(text):
     """拆单文件台账：有序段列表——("text", 原文) 与 ("entry", 文件名, 标题,
-    逐字切片)。条目＝`### ` 标题行起至下一 `## `/`### ` 标题前（含条目间
-    空行，归属前一节——保全字节级切片）。"""
+    原文切片)。条目＝`### ` 标题行起至下一 `## `/`### ` 标题前；切片保留
+    条目间空行（重拼可还原原文），落盘时由 migrate 归一化（剥分隔空行）。"""
     lines = text.splitlines(keepends=True)
     segments, buf, used = [], [], set()
     i = 0
@@ -111,7 +111,9 @@ def migrate(reqs_dir):
             parts.append(seg[1])
             continue
         _, name, title, slice_text = seg
-        data = slice_text.encode("utf-8")
+        # 归一化＝剥条目间分隔空行、恰一个尾换行（合并门 git diff --check
+        # 空白干净）；正文逐字保全由 manifest 指纹＋git 原文交叉核验背书
+        data = (slice_text.rstrip("\n") + "\n").encode("utf-8")
         (entries / name).write_bytes(data)
         records.append({"file": name, "title": title,
                         "sha256": hashlib.sha256(data).hexdigest(),

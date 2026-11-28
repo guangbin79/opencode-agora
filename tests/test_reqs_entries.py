@@ -47,6 +47,26 @@ class TestMigrationManifest(unittest.TestCase):
                              f"{e['file']} 与迁移归档指纹不符（逐字保全破坏）")
             self.assertEqual(len(data), e["bytes"])
 
+    _SRC_COMMIT = "ae5d77fc9de083e7683ca9b1fe10e04cc78affed"  # 迁移源（任务起点）
+
+    def test_h2_entries_match_git_original_normalized(self):  # Req: F193
+        # 独立真源交叉核验（不轻信 manifest 自证）：git 起点原文经拆分器切片，
+        # 剥条目间分隔空行（归一化＝恰一尾换行）后与落盘文件逐字一致
+        try:
+            raw = subprocess.run(
+                ["git", "show", f"{self._SRC_COMMIT}:docs/reqs/opencode-agora.md"],
+                cwd=REPO, capture_output=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("git 原文不可达（浅克隆/离线）")
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         self.manifest["original_sha256"])  # 锚定同一原文
+        for seg in reqs_index.split_doc(raw.decode("utf-8")):
+            if seg[0] == "entry":
+                self.assertEqual(
+                    seg[3].rstrip("\n") + "\n",
+                    (ENTRIES / seg[1]).read_text(encoding="utf-8"),
+                    f"{seg[1]} 与原文归一化切片不符")
+
 
 class TestSplitRoundtrip(unittest.TestCase):
     """拆分器无损性（合成台账）：条目切片逐字落文件＋骨架散文保留＋regen 幂等。"""
@@ -62,16 +82,16 @@ class TestSplitRoundtrip(unittest.TestCase):
             reqs = Path(td)
             (reqs / "opencode-agora.md").write_text(self.DOC, encoding="utf-8")
             reqs_index.migrate(reqs)
-            # 每条目文件＝原文切片逐字（标题行起至下一标题前，条目间空行归
-            # 属前一节——字节级保全）
+            # 每条目文件＝原文切片逐字（标题行起至下一标题前）；条目间分隔空行
+            # 不入文件（归一化＝恰一个尾换行——git diff --check 空白干净）
             self.assertEqual((reqs / "entries" / "F1.md").read_text(
-                encoding="utf-8"), "### F1 甲（S1）\n正文甲。\n\n")
+                encoding="utf-8"), "### F1 甲（S1）\n正文甲。\n")
             self.assertEqual((reqs / "entries" / "F27.md").read_text(
-                encoding="utf-8"), "### F27 a\n文。\n\n")
+                encoding="utf-8"), "### F27 a\n文。\n")
             self.assertEqual((reqs / "entries" / "F27-2.md").read_text(
-                encoding="utf-8"), "### F27 b\n又文。\n\n")  # 重复号按出现序后缀
+                encoding="utf-8"), "### F27 b\n又文。\n")  # 重复号按出现序后缀
             self.assertEqual((reqs / "entries" / "ag-xyz.md").read_text(
-                encoding="utf-8"), "### ag-xyz 无号条目\n文。\n\n")
+                encoding="utf-8"), "### ag-xyz 无号条目\n文。\n")
             # 骨架散文逐字保留；生成段指针各一条目一行
             idx = (reqs / "opencode-agora.md").read_text(encoding="utf-8")
             for kept in ("# 台账", "散文甲。", "## 3. 非目标", "散文乙。"):
