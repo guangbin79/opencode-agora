@@ -2,7 +2,7 @@
 
 由 pi-shim/verify.sh 生成（容器内真实 pi RPC 会话＋GLM 动力＋真 agora_mcp.py＋mock-agorad 三端点）。
 复跑：cd pi-shim && ./verify.sh（证据归档 pi-shim/verify-out/<phase>/）。
-生成时间：2026-11-28 21:22:07（宿主）
+生成时间：2026-11-29 02:46:55（宿主）
 
 V1: PASS — enforce on 下越界写被拒（错误型工具结果含 wrongDoorHint 全文，与 opencode/dsh 版同源），目标未落盘，/gate_deny 审计落账 1 条
 V2: PASS — enforce off 下同一越界写全放行（allowed.txt 实落盘），零 gate_deny

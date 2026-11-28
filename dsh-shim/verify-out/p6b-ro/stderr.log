@@ -4,6 +4,7 @@
 [agora-dsh] shadow mcp__agora__wiki_read registered
 [agora-dsh] shadow mcp__agora__repo_board registered
 [agora-dsh] shadow mcp__agora__doctor registered
+[agora-dsh] shadow mcp__agora__marks registered
 [agora-dsh] shadow mcp__agora__board registered
 [agora-dsh] shadow mcp__agora__check_mail registered
 [agora-dsh] shadow mcp__agora__post registered
@@ -14,6 +15,7 @@
 [agora-dsh] shadow mcp__agora__task_update registered
 [agora-dsh] shadow mcp__agora__task_dispatch registered
 [agora-dsh] shadow mcp__agora__task_create registered
-[agora-dsh] tool=bash sid=session-8090fd8b-90fa-4cfb-bb5a-9307bc421015 cred=miss pull=- enforce=true
-[agora-dsh] tool=bash sid=session-8090fd8b-90fa-4cfb-bb5a-9307bc421015 cred=miss pull=- enforce=true
-[agora-dsh] tool=bash sid=session-8090fd8b-90fa-4cfb-bb5a-9307bc421015 cred=miss pull=- enforce=true
+[agora-dsh] tool=bash sid=session-7405e61b-f96d-427d-8d0d-b720abe7cb2a cred=miss pull=- enforce=true
+[agora-dsh] tool=bash sid=session-7405e61b-f96d-427d-8d0d-b720abe7cb2a cred=miss pull=- enforce=true
+[agora-dsh] tool=write sid=session-7405e61b-f96d-427d-8d0d-b720abe7cb2a cred=cache pull=ok enforce=true
+[agora-dsh] tool=write sid=session-7405e61b-f96d-427d-8d0d-b720abe7cb2a cred=cache pull=- enforce=true

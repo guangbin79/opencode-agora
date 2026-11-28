@@ -8,9 +8,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { mailQuestion, QUESTION_HINT, questionGate, setMailRunner } from "./hook";
-import { cacheCredential, type Cred } from "./cred";
-import { default as entry } from "../index";
+import { mailQuestion, QUESTION_HINT, questionGate, setMailRunner } from "./hook.ts";
+import { cacheCredential, type Cred } from "./cred.ts";
+import { default as entry } from "../index.ts";
 
 let home: string; // $AGORA_HOME 夹具（.agora/email.json 按用例落/删）
 let savedEnv: string | undefined;

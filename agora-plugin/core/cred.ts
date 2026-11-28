@@ -8,8 +8,8 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { agoraHome } from "./hook";
-import { AGORAD_TIMEOUT_MS, agoradUrl } from "./lift";
+import { agoraHome } from "./hook.ts";
+import { AGORAD_TIMEOUT_MS, agoradUrl } from "./lift.ts";
 
 export type AgoraRole = "root" | "dispatcher" | "worker";
 export type Cred = { token: string; sid: string; role: AgoraRole; tid?: string; envDir?: string };

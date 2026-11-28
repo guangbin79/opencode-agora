@@ -1,1 +1,2 @@
-{"kind": "listening", "ts": 1795838959.297218, "port": 39845, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "listening", "ts": 1795891645.5364583, "port": 33855, "env_dir": "/work/task-env", "enforce": "on", "not_worker": false, "home": "/work/agora-home"}
+{"kind": "cred_for_sid", "ts": 1795891659.6781244, "sid": "session-7405e61b-f96d-427d-8d0d-b720abe7cb2a", "status": 200, "env_dir": "/work/task-env"}

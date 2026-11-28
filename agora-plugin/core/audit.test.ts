@@ -10,7 +10,8 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { reportDeny, resetAudit } from "./audit";
+import { reportDeny, resetAudit } from "./audit.ts";
+import { serveStub } from "../tests/httpstub.ts";
 
 const flush = () => new Promise((r) => setTimeout(r, 20)); // fire-and-forget 排空
 
@@ -20,7 +21,7 @@ describe("audit 拒绝审计上报（Req: F176）", () => {
   test("载荷形状：{sid,tool,target,reason,ts}——target 经 fold 折叠、控制符压平、字段上限", async () => {
     // Req: F176
     const seen: Array<Record<string, unknown>> = [];
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         return req.json().then((body) => {
@@ -47,14 +48,14 @@ describe("audit 拒绝审计上报（Req: F176）", () => {
       expect(p.reason).toBe("被拦：演示\\u000a拒因\\ud800"); // F49 同款控制符压平＋孤立代理压平（C 册 round1）
       expect(typeof p.ts).toBe("number");
     } finally {
-      srv.stop(true);
+      srv.stop();
     }
   });
 
   test("30s 节流窗：同 (sid,tool,reason) 键首条必发、窗内第二条零网络；异 reason/异 sid 不受累", async () => {
     // Req: F176
     const n: string[] = [];
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch() {
         n.push("hit");
@@ -72,7 +73,7 @@ describe("audit 拒绝审计上报（Req: F176）", () => {
       await flush();
       expect(n.length).toBe(3);
     } finally {
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -81,14 +82,14 @@ describe("audit 拒绝审计上报（Req: F176）", () => {
     expect(() =>
       reportDeny(1, { sid: "s-x", tool: "edit", target: "/x", reason: "r" }), // 端口 1 必拒＝不可达形态
     ).not.toThrow();
-    const srv = Bun.serve({ port: 0, fetch: () => new Response("{}", { status: 500 }) });
+    const srv = await serveStub({ port: 0, fetch: () => new Response("{}", { status: 500 }) });
     try {
       expect(() =>
         reportDeny(srv.port, { sid: "s-x", tool: "edit", target: "/x", reason: "r2" }),
       ).not.toThrow(); // 非 2xx 一律静默吞
       await flush(); // 无未处理拒绝
     } finally {
-      srv.stop(true);
+      srv.stop();
     }
   });
 });

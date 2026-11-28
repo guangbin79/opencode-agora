@@ -12,8 +12,8 @@
  */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { cacheCredential, getCredential, type Cred } from "./cred";
-import { agoraHome } from "./hook";
+import { cacheCredential, getCredential, type Cred } from "./cred.ts";
+import { agoraHome } from "./hook.ts";
 
 export interface OcInject {
   sessionID: string;

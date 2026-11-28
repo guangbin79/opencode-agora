@@ -4,6 +4,7 @@
 [agora-dsh] shadow mcp__agora__wiki_read registered
 [agora-dsh] shadow mcp__agora__repo_board registered
 [agora-dsh] shadow mcp__agora__doctor registered
+[agora-dsh] shadow mcp__agora__marks registered
 [agora-dsh] shadow mcp__agora__board registered
 [agora-dsh] shadow mcp__agora__check_mail registered
 [agora-dsh] shadow mcp__agora__post registered
@@ -14,7 +15,7 @@
 [agora-dsh] shadow mcp__agora__task_update registered
 [agora-dsh] shadow mcp__agora__task_dispatch registered
 [agora-dsh] shadow mcp__agora__task_create registered
-[agora-dsh] tool=mcp__agora__check_mail sid=session-579a8f72-ca93-4744-8741-c7f46e8106b6 cred=cache pull=ok enforce=false
+[agora-dsh] tool=mcp__agora__check_mail sid=session-ad70863f-598d-47cf-a696-9198d0df0336 cred=cache pull=ok enforce=false
 [agora_mcp] check_mail -> 200
-[agora-dsh] tool=mcp__agora__check_mail sid=session-579a8f72-ca93-4744-8741-c7f46e8106b6 cred=cache pull=- enforce=false
+[agora-dsh] tool=mcp__agora__check_mail sid=session-ad70863f-598d-47cf-a696-9198d0df0336 cred=cache pull=- enforce=false
 [agora_mcp] check_mail -> 200

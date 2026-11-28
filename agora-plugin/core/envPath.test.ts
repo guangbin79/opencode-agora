@@ -6,8 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { augmentPath, onShellCreate } from "./envPath";
-import { default as entry } from "../index";
+import { augmentPath, onShellCreate } from "./envPath.ts";
+import { default as entry } from "../index.ts";
 
 const STRIPPED = ".opencode/bin:/usr/local/bin:/usr/bin:/bin"; // worker 实测剥离态
 

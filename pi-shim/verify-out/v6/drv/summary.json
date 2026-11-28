@@ -7,25 +7,25 @@
     "/work/repo/pi-shim/agora-pi-shim.ts",
     "/work/repo/pi-shim/verify-probe.ts"
   ],
-  "sessionId": "01a22251-d5cf-72d7-864a-aa25c63ccf90",
+  "sessionId": "01a2237b-1f24-7022-a4a4-f2966672aefa",
   "prompts": 3,
   "settledEvents": 3,
   "calls": [
     {
       "tool": "mcp__agora__check_mail",
-      "toolCallId": "call_43ad2720cfc34c4093a9983e",
+      "toolCallId": "call_102478abbca64293ab259431",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "ui_probe",
-      "toolCallId": "call_d8b842ebda97457ca8674a66",
+      "toolCallId": "call_2848ec851d824e1c87c69604",
       "parentToolCallId": null,
       "argsHasToken": false
     },
     {
       "tool": "ask_user_question",
-      "toolCallId": "call_d6f068500ebd493286627c73",
+      "toolCallId": "call_db3bf9b6020140b2addc2227",
       "parentToolCallId": null,
       "argsHasToken": false
     }
@@ -33,19 +33,19 @@
   "results": [
     {
       "tool": "mcp__agora__check_mail",
-      "toolCallId": "call_43ad2720cfc34c4093a9983e",
+      "toolCallId": "call_102478abbca64293ab259431",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"check_mail\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}]}}"
     },
     {
       "tool": "ui_probe",
-      "toolCallId": "call_d8b842ebda97457ca8674a66",
+      "toolCallId": "call_2848ec851d824e1c87c69604",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"UI_PROBE_CONFIRMED\"}],\"details\":{\"confirmed\":true}}"
     },
     {
       "tool": "ask_user_question",
-      "toolCallId": "call_d6f068500ebd493286627c73",
+      "toolCallId": "call_db3bf9b6020140b2addc2227",
       "isError": true,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"被拦：worker 会话禁用原生 question——需裁决/问人请改走 post(kind=question) 发派发方（唤醒通道），发完即结束回合，勿挂回合等人。\"}],\"details\":{}}"
     }
@@ -57,5 +57,5 @@
     }
   ],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=mcp__agora__check_mail sid=01a22251-d5cf-72d7-864a-aa25c63ccf90 cred=cache pull=ok enforce=false\n[agora-pi] tool=ui_probe sid=01a22251-d5cf-72d7-864a-aa25c63ccf90 cred=cache pull=- enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__check_mail sid=01a2237b-1f24-7022-a4a4-f2966672aefa cred=cache pull=ok enforce=false\n[agora-pi] tool=ui_probe sid=01a2237b-1f24-7022-a4a4-f2966672aefa cred=cache pull=- enforce=false\n"
 }

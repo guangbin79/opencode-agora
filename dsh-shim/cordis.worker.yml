@@ -1,7 +1,8 @@
 # dsh worker overlay（Req: F182）——容器内 worker 会话的完整配方。
 # 用法：dsh --profile headless --patch <repo>/dsh-shim/cordis.worker.yml "<任务>"
-# 形态＝F181 探针实证的 patch overlay 源 TS 直载：'./boot.ts' 相对本文件解析，
-# 由 boot 装桥接钩子后源级 import ../agora-plugin/core/*（共享核心零拷贝）。
+# 形态＝F181 探针实证的 patch overlay 源 TS 直载（F194 桥退役）：'./agora-shim.ts'
+# 相对本文件解析，node24 原生 ESM 直载（共享核心显式 .ts 相对导入＋零 Bun 专属 API，
+# 源级 import ../agora-plugin/core/* 共享核心零拷贝；原 boot.ts 装钩桥已删）。
 # 凭据纪律：GLM token 只经 GLM_API_KEY 进程 env（llm-pi-ai apiKeyEnv），零落盘。
 - id: llm-pi-ai
   config:
@@ -42,4 +43,4 @@
 
 - insert:
     - id: agora-shim
-      name: './boot.ts'
+      name: './agora-shim.ts'

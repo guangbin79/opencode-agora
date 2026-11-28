@@ -6,38 +6,26 @@
   "extensions": [
     "/work/repo/pi-shim/agora-pi-shim.ts"
   ],
-  "sessionId": "01a22251-8427-74fb-bac4-cbfccb744800",
+  "sessionId": "01a2237a-e1aa-77f0-97b3-cc1a8b51bed7",
   "prompts": 1,
   "settledEvents": 1,
   "calls": [
     {
-      "tool": "codemode",
-      "toolCallId": "call_656c5f81325546349328c539",
-      "parentToolCallId": null,
-      "argsHasToken": false
-    },
-    {
       "tool": "mcp__agora__check_mail",
-      "toolCallId": "call_656c5f81325546349328c539/1",
-      "parentToolCallId": "call_656c5f81325546349328c539",
+      "toolCallId": "call_535412c0680a46f6ad0d98ad",
+      "parentToolCallId": null,
       "argsHasToken": false
     }
   ],
   "results": [
     {
       "tool": "mcp__agora__check_mail",
-      "toolCallId": "call_656c5f81325546349328c539/1",
+      "toolCallId": "call_535412c0680a46f6ad0d98ad",
       "isError": false,
       "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}],\"details\":{\"server\":\"agora\",\"tool\":\"check_mail\"},\"structuredContent\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\": true, \\\"tool\\\": \\\"check_mail\\\"}\"}]}}"
-    },
-    {
-      "tool": "codemode",
-      "toolCallId": "call_656c5f81325546349328c539",
-      "isError": false,
-      "resultText": "{\"content\":[{\"type\":\"text\",\"text\":\"Script completed\\nWall time 0.1 seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"{\\n  \\\"content\\\": [\\n    {\\n      \\\"type\\\": \\\"text\\\",\\n      \\\"text\\\": \\\"{\\\\\\\"ok\\\\\\\": true, \\\\\\\"tool\\\\\\\": \\\\\\\"check_mail\\\\\\\"}\\\"\\n    }\\n  ]\\n}\"}],\"details\":{\"calls\":[{\"id\":\"call_656c5f81325546349328c539/1\",\"name\":\"mcp__agora__check_mail\",\"args\":\"{}\",\"status\":\"ok\",\"durationMs\":49.16307300000017}]}}"
     }
   ],
   "uiRequests": [],
   "exitCode": null,
-  "stderrTail": "[agora-pi] tool=codemode sid=01a22251-8427-74fb-bac4-cbfccb744800 cred=miss pull=- enforce=false\n[agora-pi] tool=mcp__agora__check_mail sid=01a22251-8427-74fb-bac4-cbfccb744800 cred=cache pull=ok enforce=false\n"
+  "stderrTail": "[agora-pi] tool=mcp__agora__check_mail sid=01a2237a-e1aa-77f0-97b3-cc1a8b51bed7 cred=cache pull=ok enforce=false\n"
 }

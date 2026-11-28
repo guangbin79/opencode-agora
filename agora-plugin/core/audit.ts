@@ -6,8 +6,8 @@
  * 一律静默吞——禁在判定路径 await、不得改变拒因文案与任何既有判定语义；端口由
  * 接线层经 lift 既有机制探得传入（与 /cred_for_sid 同源），lift 败态零上报。
  */
-import { fold } from "./hook";
-import { AGORAD_TIMEOUT_MS, agoradUrl } from "./lift";
+import { fold } from "./hook.ts";
+import { AGORAD_TIMEOUT_MS, agoradUrl } from "./lift.ts";
 
 export interface DenyReport {
   sid: string;

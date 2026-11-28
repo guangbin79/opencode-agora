@@ -4,6 +4,7 @@
 [agora-dsh] shadow mcp__agora__wiki_read registered
 [agora-dsh] shadow mcp__agora__repo_board registered
 [agora-dsh] shadow mcp__agora__doctor registered
+[agora-dsh] shadow mcp__agora__marks registered
 [agora-dsh] shadow mcp__agora__board registered
 [agora-dsh] shadow mcp__agora__check_mail registered
 [agora-dsh] shadow mcp__agora__post registered
@@ -14,4 +15,5 @@
 [agora-dsh] shadow mcp__agora__task_update registered
 [agora-dsh] shadow mcp__agora__task_dispatch registered
 [agora-dsh] shadow mcp__agora__task_create registered
-[agora-dsh] tool=write sid=session-960d90c3-5df9-437c-a3f7-5cbe85185d25 cred=miss pull=- enforce=false
+[agora-dsh] tool=write sid=session-281ce8cb-3955-4d6a-b07b-856c36ee2ffc cred=miss pull=- enforce=false
+[agora-dsh] tool=read sid=session-281ce8cb-3955-4d6a-b07b-856c36ee2ffc cred=miss pull=- enforce=false

@@ -6,11 +6,16 @@
  {url,password,pid,version}）；API 需 Basic opencode:<password>（oc.py 消费，agorad 只透传）。
  * script 解析序：opts.script → env AGORAD_SCRIPT → $AGORA_HOME/.agora/agorad/main.py（install
  载荷）→ 与插件同仓（dev 布局）——插件独立安装场景不再假定同仓。
+ * 跨运行时净化（Req: F194）：零 Bun 专属 API——模块目录定位/子进程拉起/毫秒休眠
+ * 全数换 node 标准等价（fileURLToPath/node child_process/timers），bun/jiti/node24
+ * 直载通吃；dsh/pi 两家装载桥（ts-hooks 扩展名补全＋meta.dir 改写＋Bun polyfill）因此退役。
  */
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { agoraHome } from "./hook";
+import { fileURLToPath } from "node:url";
+import { agoraHome } from "./hook.ts";
 
 export class LiftTimeout extends Error {}
 
@@ -22,8 +27,8 @@ export interface LiftOpts {
   intervalMs?: number;
 }
 
-const DEFAULT_SCRIPT = join(import.meta.dir, "..", "..", "agorad", "main.py"); // core/ 子目录后仓根＝上两级
-/** proc 只消费 kill：类型收窄免引 Bun 命名空间（测试桩同形）。 */
+const DEFAULT_SCRIPT = fileURLToPath(new URL("../../agorad/main.py", import.meta.url)); // core/ 子目录后仓根＝上两级
+/** proc 只消费 kill：类型收窄（node ChildProcess 满足；测试桩同形）。 */
 interface Killable {
   kill(): void;
 }
@@ -95,7 +100,7 @@ export async function ensureService(
     ocUrl = found.url;
     ocPassword ??= found.password; // T5 修正：发现的 password 必须随 env 透传（缺它＝agorad 全 401）
   }
-  const proc = Bun.spawn(["python3", script], {
+  const proc = spawn("python3", [script], {
     detached: true, // 脱会话＝原 setsid 包装等价（POSIX 新会话/Windows 新进程组），macOS 无 setsid 亦成立（Req: F27）
     env: {
       ...process.env,
@@ -105,6 +110,7 @@ export async function ensureService(
     },
     stdio: ["ignore", "ignore", "ignore"],
   });
+  proc.unref(); // node 须显式 unref 才允许父进程先退（bun 的 detached 语义自带此行为）
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     port = readPort(home);
@@ -115,7 +121,7 @@ export async function ensureService(
         `agorad 拉起失败：${Math.round(timeoutMs / 1000)}s 内未就绪（脚本 ${script}）`,
       );
     }
-    await Bun.sleep(intervalMs);
+    await new Promise((r) => setTimeout(r, intervalMs));
   }
 }
 

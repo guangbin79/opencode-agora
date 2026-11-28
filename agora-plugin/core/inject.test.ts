@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
-import { cacheCredential, getCredential, type Cred } from "./cred";
-import { onInject } from "./inject";
+import { cacheCredential, getCredential, type Cred } from "./cred.ts";
+import { onInject } from "./inject.ts";
 
 /** pin 锚注入口：临时 AGORA_HOME 下跑 body（agoraHome() 每次读 env，无需 reset）。 */
 function withHome<T>(fn: (home: string) => T): T {

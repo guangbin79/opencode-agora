@@ -1,5 +1,6 @@
 /**
- * pi worker shim 本体（Req: F189）——由入口（agora-pi-shim.ts）经桥原生装载。
+ * pi worker shim 本体（Req: F189）——由入口（agora-pi-shim.ts）jiti 直载（F194
+ * 桥退役后静态 import 整链转译装载）。
  * 语义对齐 opencode 版（agora-plugin/index.ts）与 dsh 版（dsh-shim/agora-shim.ts）：
  *   - 写闸：pi.on("tool_call") 单管线拦截（F185 P2 实证 block reason 回为错误型
  *     工具结果且模型可见）；pi 无 dsh 的同步 guard 面——handler 异常即 block
@@ -85,8 +86,7 @@ function flattenCtrl(s: string): string {
   )
 }
 
-/** pi 扩展面本地面类型（只注本 shim 消费面；经桥原生装载不可 import pi 包
- * 运行时值——jiti 的包名 alias 只在其转译语境生效，故全结构化）。 */
+/** pi 扩展面本地面类型（只注本 shim 消费面；不 import pi 包运行时值——全结构化）。 */
 type PiToolCallEvent = {
   toolName: string
   toolCallId?: string

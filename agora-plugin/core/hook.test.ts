@@ -9,12 +9,13 @@ import { join } from "node:path";
 
 import {
   agoraHome, DISPATCH_HINT, GATE_SCOPE_HINT, NO_CRED_HINT, READ_HINT, shouldBlock, wrongDoorHint,
-} from "./hook";
+} from "./hook.ts";
 import {
   cacheCredential, getCredential, pullCredential, resetCredPull, type Cred,
-} from "./cred";
-import { resetLift } from "./lift";
-import { default as entry, setEnforce } from "../index";
+} from "./cred.ts";
+import { resetLift } from "./lift.ts";
+import { default as entry, setEnforce } from "../index.ts";
+import { serveStub } from "../tests/httpstub.ts";
 
 let root: string; // 非豁免夹具根（/tmp 下但不在 /tmp/opencode 内）
 let repo: string; // git 仓夹具（.git 目录桩）
@@ -354,7 +355,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(null); // 清显式旗：前测 finally 的 false 残留会压过服务持旗拉取
     let flag = true;
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         if (req.headers.get("x-agora-token") !== "tok-root") {
@@ -383,7 +384,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     } finally {
       process.env.AGORA_OC_URL = savedUrl;
       resetLift();
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -392,7 +393,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(null); // 生产形态：服务持旗拉取
     let hits = 0;
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         hits++;
@@ -417,7 +418,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-hot", input: { filePath: join(plain, "x.md") } });
       const cold = performance.now() - cold0;
       expect(hits).toBeGreaterThan(0); // 引导类工具拉旗（lift 探活＋/health）
-      expect(cold).toBeLessThan(100); // 冷路径预算：root.token 读＋HTTP RTT＋Bun.serve 往返
+      expect(cold).toBeLessThan(100); // 冷路径预算：root.token 读＋HTTP RTT＋本桩往返
       const warm0 = performance.now();
       await hooks["tool.execute.before"]({ tool: "edit", sessionID: "s-hot", input: { filePath: join(plain, "x.md") } });
       const warm = performance.now() - warm0;
@@ -426,7 +427,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     } finally {
       process.env.AGORA_OC_URL = savedUrl;
       resetLift();
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -451,7 +452,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
     const pulls: string[] = [];
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -496,7 +497,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetLift();
       resetCredPull();
       setEnforce(false);
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -506,7 +507,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     setEnforce(null); // 服务持旗拉取形态
     const pulls: string[] = [];
     let credMode: "ok" | "404" = "ok";
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -550,7 +551,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetLift();
       resetCredPull();
       setEnforce(false);
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -560,7 +561,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     setEnforce(null); // 服务持旗拉取形态
     const pulls: string[] = [];
     let credMode: "ok" | "404" = "ok";
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -605,7 +606,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetLift();
       resetCredPull();
       setEnforce(false);
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -617,7 +618,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     setEnforce(false);
     const pulls: string[] = [];
     const exchanges: string[] = [];
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -664,7 +665,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetLift();
       resetCredPull();
       setEnforce(false);
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -673,7 +674,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(null); // 服务持旗拉取形态
     let mode: "ok" | "404" | "500" = "404";
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -717,7 +718,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetLift();
       resetCredPull();
       setEnforce(false);
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -726,7 +727,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(null);
     let code = 500;
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -755,13 +756,13 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       resetLift();
       resetCredPull();
       setEnforce(false);
-      srv.stop(true);
+      srv.stop();
     }
   });
 
   test("pullCredential 拒因枚举：404→not_worker、500/形状缺/连接拒→unreachable、命中→ok＋入缓存、窗内→throttled（F27）", async () => {
     // Req: F27
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -796,7 +797,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       expect((await pullCredential("s-ok", srv.port)).reason).toBe("throttled"); // 窗内零网络
     } finally {
       resetCredPull();
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -820,7 +821,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     const hooks = wire();
     setEnforce(false); // 本例只验附牌面：分流独立于 enforce 旗
     let mode: "ok" | "404" | "500" = "ok";
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -885,7 +886,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       else process.env.AGORA_OC_URL = savedUrl;
       resetLift();
       resetCredPull();
-      srv.stop(true);
+      srv.stop();
       rmSync(join(home, ".agora", "root.token"), { force: true });
     }
   });
@@ -897,7 +898,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
     setEnforce(false); // 只验附牌面
     const exchanges: { root: string | null; sid: string }[] = [];
     let issue: "ok" | "401" = "ok";
-    const srv = Bun.serve({
+    const srv = await serveStub({
       port: 0,
       fetch(req) {
         const url = new URL(req.url);
@@ -952,7 +953,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       else process.env.AGORA_OC_URL = savedUrl;
       resetLift();
       resetCredPull();
-      srv.stop(true);
+      srv.stop();
       rmSync(join(home, ".agora", "root.token"), { force: true });
     }
   });
@@ -970,7 +971,7 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       ).rejects.toThrow(/resetLift/); // 先证败态：拒因携 memo 指引
       await hooks["tool.execute.before"]({ tool: "agora_board", sessionID: "s-heal", input: {} }); // agora 调用复位 memo
       // 服务复活：stub /health＋service.json/发现源指向它
-      const srv = Bun.serve({
+      const srv = await serveStub({
         port: 0,
         fetch(req) {
           if (req.headers.get("x-agora-token") !== "tok-root") return new Response("{}", { status: 401 });

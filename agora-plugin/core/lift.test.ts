@@ -6,12 +6,14 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { serveStub } from "../tests/httpstub.ts";
 
-import { cacheCredential, getCredential } from "./cred";
-import { onInject } from "./inject";
-import { ensureOnce, ensureService, LiftTimeout, resetLift } from "./lift";
+import { cacheCredential, getCredential } from "./cred.ts";
+import { onInject } from "./inject.ts";
+import { ensureOnce, ensureService, LiftTimeout, resetLift } from "./lift.ts";
 
-const STUB = join(import.meta.dir, "..", "tests", "stub_agorad.py");
+const STUB = fileURLToPath(new URL("../tests/stub_agorad.py", import.meta.url));
 const PLACEHOLDER_OC = "http://127.0.0.1:59999"; // 占位：桩不消费，只为过必传门
 let root: string;
 let home: string;
@@ -46,7 +48,7 @@ afterAll(() => {
 describe("ensureService 拉起三路径", () => {
   test("已运行：service.json＋任意应答（401 亦就绪）→直返 port 不拉起", async () => {
     // Req: F4
-    const srv = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 401 }) });
+    const srv = await serveStub({ port: 0, fetch: () => new Response(null, { status: 401 }) });
     writeFileSync(sjPath(), JSON.stringify({ pid: 1, port: srv.port }));
     try {
       // script 指向不存在路径：若误走拉起即抛"未安装"，本测断言直返
@@ -54,7 +56,7 @@ describe("ensureService 拉起三路径", () => {
       expect(r.port).toBe(srv.port);
       expect(r.proc).toBeUndefined();
     } finally {
-      srv.stop(true);
+      srv.stop();
     }
   });
 
@@ -140,7 +142,7 @@ describe("ensureOnce memo/reset", () => {
   test("成功 memo 快路：同口 probe 过→原口返回零重拉（误重拉即『未安装』败）", async () => {
     // Req: F4
     resetLift();
-    const srv = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 401 }) });
+    const srv = await serveStub({ port: 0, fetch: () => new Response(null, { status: 401 }) });
     writeFileSync(sjPath(), JSON.stringify({ pid: 1, port: srv.port }));
     const savedScript = process.env.AGORAD_SCRIPT;
     delete process.env.AGORAD_SCRIPT; // 缺省 script 不存在：若误触拉起必败——快路须不触 ensureService
@@ -150,7 +152,7 @@ describe("ensureOnce memo/reset", () => {
     } finally {
       if (savedScript === undefined) delete process.env.AGORAD_SCRIPT;
       else process.env.AGORAD_SCRIPT = savedScript;
-      srv.stop(true);
+      srv.stop();
       resetLift();
     }
   });
@@ -158,16 +160,16 @@ describe("ensureOnce memo/reset", () => {
   test("成功 memo 陈旧自愈：agorad 换口（service.json 改写＋新口在服务）→解析到新口", async () => {
     // Req: F4
     resetLift();
-    const old = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 401 }) });
+    const old = await serveStub({ port: 0, fetch: () => new Response(null, { status: 401 }) });
     writeFileSync(sjPath(), JSON.stringify({ pid: 1, port: old.port }));
     await ensureOnce(); // memo 记旧口
-    old.stop(true); // agorad 重启换口：旧口死
-    const moved = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 401 }) });
+    old.stop(); // agorad 重启换口：旧口死
+    const moved = await serveStub({ port: 0, fetch: () => new Response(null, { status: 401 }) });
     writeFileSync(sjPath(), JSON.stringify({ pid: 1, port: moved.port }));
     try {
       expect(await ensureOnce()).toEqual({ ok: true, port: moved.port }); // 自愈新口，零 serve 重启
     } finally {
-      moved.stop(true);
+      moved.stop();
       resetLift();
     }
   });
@@ -175,10 +177,10 @@ describe("ensureOnce memo/reset", () => {
   test("成功 memo 服务死→复位重拉 stub 解析 ok（新口就绪）", async () => {
     // Req: F4
     resetLift();
-    const dead = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 401 }) });
+    const dead = await serveStub({ port: 0, fetch: () => new Response(null, { status: 401 }) });
     writeFileSync(sjPath(), JSON.stringify({ pid: 1, port: dead.port }));
     await ensureOnce();
-    dead.stop(true); // 服务死亡，service.json 仍指旧口
+    dead.stop(); // 服务死亡，service.json 仍指旧口
     const savedScript = process.env.AGORAD_SCRIPT;
     process.env.AGORAD_SCRIPT = STUB; // ensureOnce 无 opts：经 env 走 stub 重拉
     try {
@@ -204,7 +206,7 @@ describe("ensureOnce memo/reset", () => {
   test("成功 memo＋service.json 瞬态缺失：回探 memo 口仍活→守 memo 不重拉", async () => {
     // Req: F4
     resetLift();
-    const srv = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 401 }) });
+    const srv = await serveStub({ port: 0, fetch: () => new Response(null, { status: 401 }) });
     writeFileSync(sjPath(), JSON.stringify({ pid: 1, port: srv.port }));
     const savedScript = process.env.AGORAD_SCRIPT;
     delete process.env.AGORAD_SCRIPT; // 若误判漂移重拉必『未安装』败：守 memo 路须不触拉起
@@ -215,7 +217,7 @@ describe("ensureOnce memo/reset", () => {
     } finally {
       if (savedScript === undefined) delete process.env.AGORAD_SCRIPT;
       else process.env.AGORAD_SCRIPT = savedScript;
-      srv.stop(true);
+      srv.stop();
       resetLift();
     }
   });
@@ -230,13 +232,13 @@ describe("ensureOnce memo/reset", () => {
     process.env.AGORA_OC_URL = saved;
     expect(bad.ok).toBe(false);
     expect(await ensureOnce()).toBe(bad); // 未复位：memo 复用，不重跑
-    const srv = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 401 }) });
+    const srv = await serveStub({ port: 0, fetch: () => new Response(null, { status: 401 }) });
     writeFileSync(sjPath(), JSON.stringify({ pid: 1, port: srv.port }));
     try {
       resetLift();
       expect(await ensureOnce()).toEqual({ ok: true, port: srv.port }); // 复位后重新真执行
     } finally {
-      srv.stop(true);
+      srv.stop();
       resetLift();
     }
   });
@@ -279,7 +281,7 @@ describe("onInject credential 提取", () => {
 describe("lift 拉起脱会话契约（F27：macOS 无 setsid）", () => {
   test("spawn 不再经 setsid 包装且 detached:true（源级锁）", () => {
     // Req: F27
-    const src = readFileSync(join(import.meta.dir, "lift.ts"), "utf8");
+    const src = readFileSync(fileURLToPath(new URL("lift.ts", import.meta.url)), "utf8");
     expect(src).not.toContain('["setsid"');
     expect(src).toContain("detached: true");
   });
