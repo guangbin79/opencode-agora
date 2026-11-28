@@ -239,6 +239,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F191 pi 服务侧集成——access/pi.py 适配器＋harness=pi 双代接线＋dockerized 全链 e2e（2026-11-28，ag-ee680c） → entries/F191.md
 - F192 agents-agora 1.0 更名＋README 重定位（2026-11-29，ag-546e6a） → entries/F192.md
 - F193 docs/reqs 合并友好形态——每条目一文件＋机器生成索引（2026-11-29，ag-63b019） → entries/F193.md
+- F204 v3 切换测试覆盖矩阵与 v2 行为锚分类（2026-11-29，ag-8c6aa9） → entries/F204.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
 - ag-6099ba 并发附牌单飞——cred 拉取在途共享，灭空窗无牌拒（2026-11-05，ag-fc5db0 丢投实证根修） → entries/ag-6099ba.md
 - ag-830b1b gate verify 输出管道解码加固——errors=replace（2026-11-02，ag-fa17e4 三轮门崩根因收编） → entries/ag-830b1b.md
