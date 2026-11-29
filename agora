@@ -61,7 +61,7 @@ def _pointer_home():
 def discover(home=None):
     """root 牌＋端口：$AGORA_HOME/.agora/{root.token,service.json}（board_tui 同形）。"""
     home = Path(home or os.environ.get("AGORA_HOME") or _pointer_home()
-                or Path.home() / ".opencode-agora-plaza")
+                or Path.home() / ".agents-agora-plaza")
     sj = json.loads((home / ".agora" / "service.json").read_text(encoding="utf-8"))
     port = int(sj["port"])  # 非数端口（半写形态）在此炸 ValueError/TypeError，不外溢 fetch
     token = (home / ".agora" / "root.token").read_text(encoding="utf-8").strip()
@@ -333,7 +333,7 @@ def _home_from(a=None):
     """离线动词 home 解析：--home > AGORA_HOME > 指针 > 缺省 plaza
     （discover 同序，免牌面——离线动词不连服务）。"""
     return (getattr(a, "home", None) or os.environ.get("AGORA_HOME")
-            or _pointer_home() or str(Path.home() / ".opencode-agora-plaza"))
+            or _pointer_home() or str(Path.home() / ".agents-agora-plaza"))
 
 
 def _offline(a, build):

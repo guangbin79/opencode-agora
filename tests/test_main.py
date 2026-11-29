@@ -22,9 +22,12 @@ ROOT = Path(__file__).resolve().parent.parent
 class TestEnvConfig(unittest.TestCase):
     def test_home_defaults_to_plaza(self):  # Req: F6
         with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch("agorad.main.pointer_home", return_value=None), \
              mock.patch("agorad.main.discover", return_value=(None, None)):
+            # pointer_home 隔离（F226 实证泄漏）：live ~/.agora-home 指旧径会压过
+            # 缺省层——改名前缺省与指针值巧合相等掩盖了这层环境依赖
             home, url, _pw = env_config()
-        self.assertEqual(home, str(Path.home() / ".opencode-agora-plaza"))
+        self.assertEqual(home, str(Path.home() / ".agents-agora-plaza"))
         self.assertIsNone(url)  # 无 service.json、无 env 显式 → None（main 报错）
 
     def test_explicit_home_wins(self):  # Req: F6

@@ -171,7 +171,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `AGORA_HOME` | `~/.opencode-agora-plaza` | Ledger home (state, messages, audit, wiki) |
+| `AGORA_HOME` | `~/.agents-agora-plaza` | Ledger home (state, messages, audit, wiki) |
 | `$AGORA_HOME/.agora/inactive-repos` | empty | Repos where agora is fully dormant (one path per line) |
 | `AGORA_BOARD_INTERVAL` | `5` | Dashboard poll interval (seconds) |
 | `AGORA_HEALTH_INTERVAL` | `300` | Dispatcher health patrol (seconds) |
@@ -189,7 +189,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 
 Note: `install.sh` seeds `AGORA_VERIFY_TIMEOUT=3600` into `$AGORA_HOME/.agora/agorad.env` — the code/README default is 300 (soft top notifies, never kills); the installer widens it because long-build repos measurably outgrow 300s.
 
-Note on the 1.0 rename: the package is `agents-agora`, but the default `AGORA_HOME` keeps its historical path `~/.opencode-agora-plaza` for compatibility — discovered uniformly through the `~/.agora-home` pointer written by the installer. 1.0 does not force a migration; set `AGORA_HOME` (or edit the pointer) only if you want a different home.
+Note on the 1.0 rename: the package is `agents-agora` and the default `AGORA_HOME` is `~/.agents-agora-plaza`. Installs made before the rename need no migration — discovery is env > `~/.agora-home` pointer (written by the installer) > default, so an existing pointer keeps winning; the optional move to the new default is in `docs/release-1.0.md`.
 
 ### Per-project verify budget profiles (F126)
 
@@ -236,11 +236,11 @@ If you installed from PyPI, run `pipx uninstall agents-agora` first; the residue
 rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
        ~/.config/opencode/skills/agora-dispatch-gate \
        ~/.config/opencode/skills/agora-ops ~/.local/bin/agora ~/.local/bin/agora-board \
-       ~/.opencode-agora-plaza ~/.agora-home
+       ~/.agents-agora-plaza ~/.agora-home
 # then remove the "agora" entry from the mcp section of ~/.config/opencode/opencode.json
 ```
 
-(`~/.opencode-agora-plaza` is the default `AGORA_HOME` — if you configured a custom one, remove that directory instead.)
+(`~/.agents-agora-plaza` is the default `AGORA_HOME` — if you configured a custom one, remove that directory instead.)
 
 **Does it work without a review-loop?** Verify still gates everything, but `done` needs an anchor: without one, `done` is bounced back to the worker with instructions. Implement the [open standard](docs/review-loop.md) to unlock auto-merge.
 

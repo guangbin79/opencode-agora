@@ -459,7 +459,7 @@ def _home_path(home=None):
     """home 解析链单点（discover 与 run 失败自愈共用，Req: F168）：
     显式 home → $AGORA_HOME → ~/.agora-home 指针 → 缺省 plaza。"""
     return Path(home or os.environ.get("AGORA_HOME") or _pointer_home()
-                or Path.home() / ".opencode-agora-plaza")
+                or Path.home() / ".agents-agora-plaza")
 
 
 def discover(home=None):

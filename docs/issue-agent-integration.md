@@ -116,7 +116,7 @@ tag 保留旧差分基线）。切换后的一次性事项：
   凭据续跑；在飞任务须在新实例重派。
 
 发现链**不变**：`AGORA_HOME` env ＞ `~/.agora-home` 指针 ＞ 缺省
-`~/.opencode-agora-plaza`（`agorad/main.py` 同序）。世代切换后把指针或 env 指向
+`~/.agents-agora-plaza`（`agorad/main.py` 同序）。世代切换后把指针或 env 指向
 新 home 即可，客户端零额外适配。
 
 v2 时代档案：`~/.opencode-agora-plaza.v2-final` 目录可直接查档；需要旧代码对照

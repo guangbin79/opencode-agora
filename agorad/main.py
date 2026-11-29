@@ -55,8 +55,8 @@ def pointer_home():
 
 
 def resolve_home():
-    """AGORA_HOME 优先级 env > ~/.agora-home 指针 > 缺省 ~/.opencode-agora-plaza（设计 §3）。"""
-    return os.environ.get("AGORA_HOME") or pointer_home() or str(Path.home() / ".opencode-agora-plaza")
+    """AGORA_HOME 优先级 env > ~/.agora-home 指针 > 缺省 ~/.agents-agora-plaza（设计 §3）。"""
+    return os.environ.get("AGORA_HOME") or pointer_home() or str(Path.home() / ".agents-agora-plaza")
 
 
 def load_env_file(home=None):

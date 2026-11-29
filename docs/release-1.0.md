@@ -18,13 +18,13 @@
 
 ## ③ AGORA_HOME 可选迁移（默认不迁）
 
-- 1.0 保兼容：缺省 `AGORA_HOME` 仍为 `~/.opencode-agora-plaza`，经 `~/.agora-home` 指针统一发现，存量安装零迁移。
-- 想迁移的用户（可选，先停 agorad）：
+- 缺省 `AGORA_HOME` 已随 1.0 更名换为 `~/.agents-agora-plaza`（plaza 概念保留）；更名前的存量安装经 `~/.agora-home` 指针发现既有 home，零迁移可用。
+- 想迁移的用户（可选，先停 agorad；旧 home 路径＝`~/.agora-home` 指针首行）：
 
 ```bash
 pkill -f agorad/main.py
-mv ~/.opencode-agora-plaza ~/.agora-plaza
-printf '%s\n' "$HOME/.agora-plaza" > ~/.agora-home
+mv "$(head -n1 ~/.agora-home)" ~/.agents-agora-plaza
+printf '%s\n' "$HOME/.agents-agora-plaza" > ~/.agora-home
 ```
 
 - 或直接 `export AGORA_HOME=<路径>`（env 优先于指针，见 agorad `home()` 解析序）。

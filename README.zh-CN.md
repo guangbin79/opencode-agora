@@ -170,7 +170,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 
 | 选项 | 缺省 | 说明 |
 |------|------|------|
-| `AGORA_HOME` | `~/.opencode-agora-plaza` | 账本根目录（状态、消息、审计、wiki） |
+| `AGORA_HOME` | `~/.agents-agora-plaza` | 账本根目录（状态、消息、审计、wiki） |
 | `$AGORA_HOME/.agora/inactive-repos` | 空 | agora 完全休眠的仓（一行一个路径） |
 | `AGORA_BOARD_INTERVAL` | `5` | 仪表盘轮询间隔（秒） |
 | `AGORA_HEALTH_INTERVAL` | `300` | dispatcher 健康巡检（秒） |
@@ -188,7 +188,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 
 注：install.sh 在 `$AGORA_HOME/.agora/agorad.env` 种 `AGORA_VERIFY_TIMEOUT=3600`——代码/README 缺省 300（软顶仅提醒不杀）；安装面放宽，长构建仓实测 300s 不够。
 
-注（1.0 更名）：包名已是 `agents-agora`，但缺省 `AGORA_HOME` 沿用历史路径 `~/.opencode-agora-plaza` 保兼容——经安装器写入的 `~/.agora-home` 指针统一发现。1.0 不强制迁移；想换路径时设 `AGORA_HOME`（或改指针）即可。
+注（1.0 更名）：包名已是 `agents-agora`，缺省 `AGORA_HOME` 为 `~/.agents-agora-plaza`。更名前的安装零迁移——发现序为 env ＞ `~/.agora-home` 指针（安装器写入）＞ 缺省，既有指针持续生效；想搬到新缺省路径的可选迁移见 `docs/release-1.0.md`。
 
 ### 项目级 verify 预算画像（F126）
 
@@ -235,11 +235,11 @@ PyPI 路线先 `pipx uninstall agents-agora`；下面的残留清理对两条安
 rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch \
        ~/.config/opencode/skills/agora-dispatch-gate \
        ~/.config/opencode/skills/agora-ops ~/.local/bin/agora ~/.local/bin/agora-board \
-       ~/.opencode-agora-plaza ~/.agora-home
+       ~/.agents-agora-plaza ~/.agora-home
 # 再把 ~/.config/opencode/opencode.json 里 mcp 段的 "agora" 条目删掉
 ```
 
-（`~/.opencode-agora-plaza` 是缺省 `AGORA_HOME`——若你配置了自定义路径，请删那个目录而非 `~/.opencode-agora-plaza`。）
+（`~/.agents-agora-plaza` 是缺省 `AGORA_HOME`——若你配置了自定义路径，请删那个目录而非 `~/.agents-agora-plaza`。）
 
 **没有 review-loop 能用吗？** verify 照跑照拦，但 `done` 需要锚：没有就拒收退回 worker 并附补建指引。实现[开放标准](docs/review-loop.md)即解锁自动合并。
 
