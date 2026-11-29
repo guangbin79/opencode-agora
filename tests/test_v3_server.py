@@ -182,7 +182,8 @@ class GitxStub:
             self._gate_head = self.env_heads.get(env_dir, C)
         return self.merge_ff_result
 
-    def rebase_onto(self, env_dir, integration, conflicts=None, branch=None):
+    def rebase_onto(self, env_dir, integration, conflicts=None, branch=None,
+                    resolver=None):  # resolver＝Req: F224 注入回调（桩不唤即旧路径）
         self._rec("rebase_onto", env_dir, integration)
         st = self.rebase_script.pop(0) if self.rebase_script else "ok"
         if st == "conflict" and conflicts is not None:

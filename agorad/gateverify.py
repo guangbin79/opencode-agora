@@ -22,6 +22,12 @@ wedge 锚）。run_guarded＝compose 车道线程唯一门入口：资源闸先�
 排队不占看门狗/verify 预算）、定时器硬顶、overrun 终局 done→blocked
 （delivery failed error=gate_overrun——非质量败不计连败不弹 worker）。
 
+Req: F224 — F193 索引 regen 服务端化：集成/交付路径处理 docs/reqs 面时
+复用树内 reqs_index.py regen（_reqs_regen 经注入 runner 子进程，守卫全保）
+——rebase 冲突恰落索引文件时以 regen 输出解（_reqs_resolver 注入
+gitx.rebase_onto，确定性并集勿弹回 worker）；交付推进前终态归一
+（gatedelivery._reqs_finalize：字节不变零提交，变化单文件服务提交）。
+
 语义自 v2 agorad/core/gate.py 平移（成熟算法不重写）；分层（§1）：仓库/
 gitx/runner/锚读取/产物存储/Notifier/streak 全 Protocol 构造注入——不
 import access/storage，零 SQL；runner（子进程）与产物落盘恒在 UoW 外
@@ -215,7 +221,11 @@ class Gitx(typing.Protocol):
     def build_integration(self, target_dir, integration_dir, branch=None): ...
     def build_integration_at(self, target_dir, integration_dir, base_sha=None): ...
     def merge_ff(self, env_dir, target, branch=None) -> str: ...
-    def rebase_onto(self, env_dir, integration, branch=None) -> str: ...
+    def rebase_onto(self, env_dir, integration, conflicts=None,
+                    resolver=None) -> str: ...  # Req: F224（与 access 实签名
+    # 同形——branch 旧残参删：真实现无此参，声明面即误文档）
+    def commit_paths(self, tree_dir, paths, message) -> str: ...
+    def paths_unchanged(self, tree_dir, base, paths) -> bool: ...
     def materialize_checkout(self, tree_dir, source_dir) -> str: ...
     def remove_integration(self, integration_dir, target_dir): ...
     def remove_env(self, env_dir): ...
@@ -1163,6 +1173,66 @@ class GateVerifyService:
             return "blocked"
         return "reopened"
 
+    # ---- Req: F224 F193 索引 regen 服务端面（集成冲突解＋交付终态归一） ----
+
+    _REQS_INDEX = "docs/reqs/opencode-agora.md"  # F193 生成段宿主（git 冲突
+    # 面按仓根 POSIX 相对路径报——判定面与 gitx 取证同源）
+    _REQS_ENTRIES = pathlib.Path("docs") / "reqs" / "entries"
+
+    def _reqs_face(self, tree):
+        """Req: F224 scoped 探测：树含 F193 面（docs/reqs/entries/ 目录＋
+        根级 reqs_index.py 双在）才成立；空/相对路径拒（防误锚进程 CWD——
+        pytest 仓根本身即 F193 形态）；非 F193 仓恒 None＝门零接触。"""
+        if not tree or not pathlib.Path(tree).is_absolute():
+            return None
+        root = pathlib.Path(tree)
+        return root if (root / self._REQS_ENTRIES).is_dir() \
+            and (root / "reqs_index.py").is_file() else None
+
+    def _reqs_regen(self, tid, tree, base, runner):
+        """Req: F224——F193 既有 regen 面复用（勿重写）：树内 reqs_index.py
+        经注入 runner 子进程跑（相位 runner 两参同形调用——预算/软顶/看门狗
+        册随 runner 装配；UoW 外）。信任边界（评审环 C 册加固）：先证树内
+        reqs_index.py 与交付基 <base> 逐字节一致（paths_unchanged，探针病
+        fail-closed）——树内脚本属 worker 可影响面而 regen 非 dispatcher
+        登记的 verify 授权面，改写即拒（reqs_index.py 是 F193 真源工具，
+        任务面不得顺手改写）。守卫全保：rc!=0＝面拒（缺 entries/ 拒写防
+        清空、生成段外冲突标记拒等——reqs_index 自身语义零改动）。两类拒
+        均在此单点留痕（reqs_regen_refused）。返回 (rc, out)；拒/runner
+        病＝(None, 因) 同拒面。"""
+        if not self._gitx.paths_unchanged(tree, base, ["reqs_index.py"]):
+            self._audit(tid, "reqs_regen_refused",
+                        note=f"reqs_index.py ≠ 交付基 {str(base)[:12]}"
+                             "（信任边界）")
+            return None, "reqs_index.py 与交付基不一致——regen 面拒（信任边界）"
+        cmd = f"{shlex.quote(sys.executable)} reqs_index.py regen docs/reqs"
+        try:
+            rc, out = runner(tree, cmd)
+        except Exception as e:  # runner 病同面拒：不吞冲突分类不伪装成功
+            rc, out = None, str(e)
+        if rc != 0:
+            self._audit(tid, "reqs_regen_refused",
+                        note=f"rc={rc} {str(out)[-200:]}")
+        return rc, out
+
+    def _reqs_resolver(self, tid, tree, base, runner):
+        """Req: F224 ①——rebase 冲突面 regen 解（gitx.rebase_onto 注入回调，
+        契约＝写真源级内容入工作树、staging 归 gitx）。未合并路径恰＝
+        {docs/reqs/opencode-agora.md} 且树有 F193 面才解：regen 输出＝
+        entries 并集的确定投影（F217 msg17442／F213 msg17485 异版对撞根因
+        根治）；段外冲突标记（散文面真冲突）regen 自拒→False 弹回原路径，
+        其他文件在场＝真冲突同弹回——scoped 判定即 containment。"""
+        def _resolve(paths):
+            if set(paths) != {self._REQS_INDEX}:
+                return False
+            if self._reqs_face(tree) is None:
+                return False
+            rc, out = self._reqs_regen(tid, tree, base, runner)
+            if rc != 0:
+                return False  # 留痕在 _reqs_regen（拒因审计单点）
+            return True
+        return _resolve
+
     def _integration(self, tid, t, env, target, integration, runner):  # F123
         self._phase(tid, "integration")
         branch = t.target_branch
@@ -1177,7 +1247,10 @@ class GateVerifyService:
         e = t.rebased_from or t.commit  # done sha＝交付权威
         r = None  # R＝重放后任务提交（None＝ff 直通）
         if self._gitx.merge_ff(env, integration) != "ok":
-            if self._gitx.rebase_onto(env, integration) == "conflict":
+            if self._gitx.rebase_onto(
+                    env, integration,
+                    resolver=self._reqs_resolver(tid, integration, before,
+                                                 runner)) == "conflict":
                 return self._conflict(tid, before)
             r = self._gitx.head(integration)
             if r != before:  # 先落库再验证（崩溃幂等）

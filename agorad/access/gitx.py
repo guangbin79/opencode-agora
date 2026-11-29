@@ -929,7 +929,7 @@ class Gitx:
         return cand
 
     def rebase_onto(self, env_dir: str, integration: str,
-                    conflicts: list = None) -> str:
+                    conflicts: list = None, resolver=None) -> str:
         """F32 门内自愈：integration（detached at 目标 HEAD）内把 env 分支提交
         rebase --onto 目标 HEAD 重放（mb=merge-base），返回重放后 sha R。
         detached 零临时分支：不碰 env 分支、不碰目标检出；等价提交全 drop 时
@@ -937,31 +937,97 @@ class Gitx:
         → abort 后回 "conflict"；其余非零（对象损坏等环境病）如实 RuntimeError。
         conflicts（Req: F105）非 None 时，abort 前以 index 未合并路径回填
         冲突文件清单（diff --name-only --diff-filter=U，machine-readable）；
-        既有双参调用零变化。"""
+        既有双参调用零变化。resolver（Req: F224）非 None 时先于 abort 于每个
+        冲突停点以未合并路径清单调用：返回真＝其已把解写入工作树（真源级
+        内容），本面 git add 该批路径后 rebase --continue（后续提交再冲突逐
+        停点再解——每 continue 恒前进一提交，有限收敛）；返回假/取证败＝
+        照旧 abort 回 "conflict"（真冲突勿吞，F105 取证面不变）。"""
         integration = Path(integration).resolve()
         src = Path(env_dir).resolve().name
         onto = self._git(["rev-parse", "HEAD"], cwd=integration).stdout.strip()
         mb = self._git(["merge-base", "HEAD", src], cwd=integration).stdout.strip()
         self._git(["checkout", "--detach", src], cwd=integration)
         r = self._git(["rebase", "--onto", onto, mb], cwd=integration, check=False)
-        if r.returncode != 0:
+        while r.returncode != 0:
             # 冲突态判据：per-worktree sequencer 目录在位＝rebase 停在冲突——
             # merge backend 停 rebase-merge、apply backend 停 rebase-apply，两态
             # 目录皆缺＝环境病，禁并入冲突（分类先于动作）
+            stopped = None
             for state_dir in ("rebase-merge", "rebase-apply"):
                 p = self._git(["rev-parse", "--git-path", state_dir],
                               cwd=integration).stdout.strip()
                 if p and (integration / p).exists():
-                    if conflicts is not None:  # Req: F105 abort 前取证（abort 即失态）
-                        u = self._git(["diff", "--name-only", "--diff-filter=U",
-                                       "-z"], cwd=integration, check=False)
-                        if u.returncode == 0:  # 取证面尽力而为：不逆转冲突分类
-                            conflicts.extend(x for x in u.stdout.split("\0") if x)
-                    self._git(["rebase", "--abort"], cwd=integration, check=False)
-                    return "conflict"
-            raise RuntimeError(f"git rebase --onto {onto} {mb}: "
-                               f"rc={r.returncode}: {r.stderr.strip()}")
+                    stopped = p
+                    break
+            if stopped is None:
+                raise RuntimeError(f"git rebase --onto {onto} {mb}: "
+                                   f"rc={r.returncode}: {r.stderr.strip()}")
+            u = self._git(["diff", "--name-only", "--diff-filter=U", "-z"],
+                          cwd=integration, check=False)
+            if u.returncode != 0:
+                paths = []  # 取证面尽力而为：探针败不逆转冲突分类（照旧 abort 面）
+            else:
+                paths = [x for x in u.stdout.split("\0") if x]
+                if not paths:
+                    # Req: F224 评审环 B 册：sequencer 在位而零未合并路径＝
+                    # 非内容冲突停点（resolver 解后 --continue 机械败等：
+                    # commit.gpgsign 无钥实测形态）——如实 RuntimeError 环境病
+                    # （F29 分类纪律同源），禁伪装 "conflict" 弹回 worker
+                    # （conflict_files 空清单误导＋门端已解的工作被弃）
+                    raise RuntimeError(
+                        f"git rebase --onto {onto} {mb}: stopped with no "
+                        f"unmerged paths: {(r.stderr or r.stdout).strip()[:400]}")
+            if resolver is not None and paths and resolver(paths):
+                # Req: F224 解已在工作树：staging/continue 归本面（resolver 只
+                # 写内容不碰 git）；core.editor=true 免停无交互编辑器
+                self._git(["add", "--", *paths], cwd=integration)
+                r = self._git(["-c", "core.editor=true", "rebase", "--continue"],
+                              cwd=integration, check=False)
+                continue
+            if conflicts is not None:  # Req: F105 abort 前取证（abort 即失态）
+                conflicts.extend(paths)
+            self._git(["rebase", "--abort"], cwd=integration, check=False)
+            return "conflict"
         return self._git(["rev-parse", "HEAD"], cwd=integration).stdout.strip()
+
+    def commit_paths(self, tree_dir: str, paths, message: str) -> str:  # Req: F224
+        """regen 终态归一提交：仅提交指定路径的工作树现内容（pathspec 限定
+        ——不裹挟树内其他脏面/暂存），显式服务身份（-c user.*，不依赖仓级
+        配置在场）；路径零改动＝幂等返回现 HEAD（locale 无关判定：diff
+        --quiet 退出码，不 grep 文案）。返回新 HEAD sha。"""
+        tree = Path(tree_dir).resolve()
+        paths = [str(p) for p in paths if str(p)]
+        if not paths:
+            raise ValueError("commit_paths: paths 空")
+        d = self._git(["diff", "--quiet", "HEAD", "--", *paths],
+                      cwd=tree, check=False)
+        if d.returncode == 0:
+            return self._git(["rev-parse", "HEAD"], cwd=tree).stdout.strip()
+        if d.returncode != 1:
+            raise RuntimeError(f"git diff --quiet HEAD -- {paths}: "
+                               f"{d.stderr.strip()}")
+        r = self._git(["-c", "user.name=agorad",
+                       "-c", "user.email=agorad@localhost",
+                       "commit", "-m", message, "--", *paths],
+                      cwd=tree, check=False)
+        if r.returncode != 0:
+            raise RuntimeError(f"git commit -m -- {paths}: rc={r.returncode}: "
+                               f"{(r.stderr or r.stdout).strip()}")
+        return self._git(["rev-parse", "HEAD"], cwd=tree).stdout.strip()
+
+    def paths_unchanged(self, tree_dir: str, base, paths) -> bool:  # Req: F224
+        """regen 信任边界（评审环 C 册加固）：树内路径与 <base> 版本一致
+        （git diff --quiet <base> -- paths 退出码判定——locale 无关）才放行
+        服务端执行树内脚本。探针病＝False（fail-closed：一致性不可证即不放
+        行——树内 reqs_index.py 属 worker 可影响面，非 dispatcher 登记的
+        verify 命令授权面）。"""
+        tree = Path(tree_dir).resolve()
+        ps = [str(p) for p in paths if str(p)]
+        if not ps or not base:
+            return False
+        r = self._git(["diff", "--quiet", str(base), "--", *ps],
+                      cwd=tree, check=False)
+        return r.returncode == 0
 
     def baseline(self, repo_dir: str, branch: str = None) -> str:
         """门基线 ref（F109 本地权威）：恒为本地支 ref——不 fetch、不以 origin 作基。

@@ -48,7 +48,8 @@ SAFE_OPS = {"contains", "is_ancestor", "head", "local_branch_sha",
             "build_integration_at", "merge_ff", "rebase_onto",
             "materialize_checkout", "advance_local_target", "delivery_lock",
             "remove_integration", "remove_env", "status_records",
-            "diff_paths", "publication"}
+            "diff_paths", "publication", "commit_paths",  # F224 regen 归一提交
+            "paths_unchanged"}  # F224 regen 信任边界钉基
 
 
 class LockStub:
@@ -142,7 +143,8 @@ class GitxDeliveryStub:
             self._gate_head = C  # ff 直通＝env 头
         return self.merge_ff_result
 
-    def rebase_onto(self, env_dir, integration, branch=None, conflicts=None):
+    def rebase_onto(self, env_dir, integration, branch=None, conflicts=None,
+                    resolver=None):  # resolver＝Req: F224 注入回调（桩不唤即旧路径）
         self._rec("rebase_onto", env_dir, integration)
         if self.on_rebase is not None:
             self.on_rebase()

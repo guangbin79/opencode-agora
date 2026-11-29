@@ -94,7 +94,7 @@ class GitxGateStub:
         self.calls.append(("merge_ff", env_dir, target))
         return self.merge_ff_result
 
-    def rebase_onto(self, env_dir, integration, branch=None):
+    def rebase_onto(self, env_dir, integration, branch=None, resolver=None):
         self.calls.append(("rebase_onto", env_dir, integration))
         if self.rebase_result == "ok" and self.rebase_head:
             self._gate_head = self.rebase_head

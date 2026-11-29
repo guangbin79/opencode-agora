@@ -151,7 +151,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 - **实时问责**——失控实时拍主会话；每次状态变更落只追加 git journal 审计；健康巡检兜底 dispatcher 死亡
 - **同仓 peer 协同**——repo_board：同仓在飞任务摘要＋类型化留言（认领/此路不通/确认）＋认领撞车回执——同仓并行 worker 经账本协同、不互读上下文（F172/F173）
 - **兼容 PR 工作流**——`task_create(target_branch="feature/x")` 合并进特性分支而非 main
-- **req 编号服务端发放**——`task_create(req_id="F34")` 登记发放并查重（种子扫 `docs/reqs/`，重复发放拒绝）。服务端分配＝权威号源，worker 从任务页取号；不阻止绕过（先例约束，非闸）
+- **req 编号服务端发放**——`task_create(req_id="F34")` 登记发放并查重（种子扫 `docs/reqs/`，重复发放拒绝）。服务端分配＝权威号源，worker 从任务页取号；不阻止绕过（先例约束，非闸）。生成索引（`docs/reqs/opencode-agora.md` 生成段）由验证门服务端 regen（F224）——worker 只落 `entries/F###.md`、勿碰索引；门按 regen 并集解索引冲突、交付前终态归一
 - **quick 微任务**——单仓小改轻车道：`task_create(quick=true)` 免 verify_cmd，验收按账本历史动态判定（同仓 merged 非 quick 任务中唯一最高频命令且 ≥2 次；证据不足即拒并报候选——被拒直接转正规派发，无人工补表路径）；超包络（文件数/行数旋钮）在验证门被机械量出、按 verify 红退回；BOOT 减配三行信息行
 - **轻量**——Python stdlib 服务，零 pip 依赖，只绑 localhost，无遥测
 

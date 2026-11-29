@@ -28,6 +28,13 @@ base/error。崩溃恢复 recover()：failed+done 只补 blocked 绝不自动重
 pending+done+commit 本地 contains 判定（F109 零网络）已含即收口；外部驻
 留直通零接触。
 
+Req: F224 — 交付推进前 F193 索引终态归一（_reqs_finalize）：managed 循环
+内 rebase/ff 后、集成 verify 前重跑 regen（树内 reqs_index.py 经注入
+runner——复用 F193 面勿重写，守卫全保）；字节不变零提交（幂等），变化
+＝commit_paths 单文件服务提交＋任务行 commit 前移（先落库再验证/推进）。
+rebase 冲突恰落索引文件时 resolver 同面解（确定性并集，勿弹回 worker）；
+external/out_of_band 交付形态不经本面（边界见 entries/F224.md）。
+
 分层（§1）：gitx（含交付锁/推进/名册面）经 Protocol 构造注入——不 import
 access/storage、零 SQL；git 操作与 runner 恒在 UoW 外（§4 禁子进程），
 状态回写在重读后（read-decide-write 同事务）。
@@ -196,7 +203,10 @@ class DeliveryGitx(VerifyGitx):
     def local_branch_sha(self, repo_dir, branch) -> str: ...
     def build_integration_at(self, target_dir, integration_dir,
                              base_sha=None): ...
-    def rebase_onto(self, env_dir, integration, conflicts=None) -> str: ...
+    def rebase_onto(self, env_dir, integration, conflicts=None,
+                    resolver=None) -> str: ...  # Req: F224（与 access 实签名
+    # 同形——branch 旧残参删：真实现无此参，声明面即误文档）
+    def commit_paths(self, tree_dir, paths, message) -> str: ...  # Req: F224
     def advance_local_target(self, repo_dir, branch, sha,
                              expected_old) -> str: ...
     def delivery_lock(self, repo_dir): ...
@@ -458,7 +468,10 @@ class GateDeliveryService(GateVerifyService):
             if self._gitx.merge_ff(env, integration) != "ok":
                 conflicts: list = []
                 if self._gitx.rebase_onto(env, integration,
-                                          conflicts=conflicts) == "conflict":
+                                          conflicts=conflicts,
+                                          resolver=self._reqs_resolver(
+                                              tid, integration, base, runner)
+                                          ) == "conflict":
                     latest = self._refresh_base(tid, target, branch, base)
                     if latest is None:  # 同基/基不可得：径直终局（禁盲试）
                         return self._delivery_fail(
@@ -474,7 +487,11 @@ class GateDeliveryService(GateVerifyService):
                     before = self._gitx.head(integration)
                     conflicts = []
                     if self._gitx.rebase_onto(env, integration,
-                                              conflicts=conflicts) == "conflict":
+                                              conflicts=conflicts,
+                                              resolver=self._reqs_resolver(
+                                                  tid, integration, base,
+                                                  runner)
+                                              ) == "conflict":
                         return self._delivery_fail(
                             tid, attempt, "rebase_conflict",
                             conflict_files=conflicts)
@@ -495,6 +512,11 @@ class GateDeliveryService(GateVerifyService):
                         now, "gate", "rebased", tid,
                         {"from": e0, "to": r}))
             deliver = self._gitx.head(integration)  # ff 直通＝env 头；重放＝R
+            # Req: F224 ②——交付推进前索引终态＝regen（entries 并集投影）：
+            # worker 未 regen／过渡期旧形态（含 ① 解后残差）均在此归一；
+            # absent（非 F193 仓）/refused（面守卫）＝零接触原样交付。
+            deliver = self._reqs_finalize(tid, integration, deliver, e0,
+                                          base, runner)
             report = self._gitx.materialize_checkout(integration, target)
             if report:
                 self._audit(tid, "checkout_materialize", note=report)
@@ -517,6 +539,41 @@ class GateDeliveryService(GateVerifyService):
             tid, _DELIVERY_ATTEMPTS, "retry_exhausted",
             note=f"{_DELIVERY_ATTEMPTS} 次总尝试内本地目标支持续被推进"
                  "或交付锁不可得")
+
+    def _reqs_finalize(self, tid, integration, deliver, e0, base, runner):  # Req: F224
+        """交付推进前 F193 索引终态归一（entries 并集投影）。树有 F193 面时
+        重跑 regen（_reqs_regen 复用面——含信任边界钉基，守卫全保）；字节
+        不变＝幂等零提交（worker 已 regen 的旧形态直通——两形态并存无害）；
+        变化＝commit_paths 单文件提交（服务身份、pathspec 限定不裹挟树内
+        其他面）＋任务行 commit 前移＋reqs_regen 事件（先落库再验证/推进
+        ——rebased 同款崩溃幂等窗）；regen 拒（面守卫/信任边界）＝留痕
+        零接触原样交付（真源在 entries/，下轮门终态自归一）。runner/gitx
+        调用恒在 UoW 外。"""
+        if self._reqs_face(integration) is None:
+            return deliver
+        idx = pathlib.Path(integration) / self._REQS_INDEX
+        try:
+            before = idx.read_bytes()
+        except OSError:
+            before = None
+        rc, out = self._reqs_regen(tid, integration, base, runner)
+        if rc != 0:
+            return deliver  # 留痕在 _reqs_regen 单点（reqs_regen_refused）
+        if before is not None and idx.read_bytes() == before:
+            return deliver  # 幂等：字节不变零提交（旧形态 regen 直通）
+        sha = self._gitx.commit_paths(
+            integration, [self._REQS_INDEX],
+            "chore(reqs): 门端索引终态 regen——entries 并集投影"
+            "（勿手改，Req: F224）")
+        now = self._now()
+        with self._store.uow():
+            fresh = self._store.get_task(tid)
+            self._store.upsert_task(dataclasses.replace(
+                fresh, commit=sha, rebased_from=fresh.rebased_from or e0,
+                updated_ms=now))
+            self._store.append_event(self._ev(
+                now, "gate", "reqs_regen", tid, {"from": deliver, "to": sha}))
+        return sha
 
     def _publish(self, tid, target, branch, deliver, base, attempt):
         """发布面：仓级交付锁有界等待→锁内重读 tip（他写者推进＝non-ff 整链
