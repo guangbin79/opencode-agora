@@ -115,8 +115,20 @@ function shapeOf(v: unknown, depth = 0): unknown {
   return out
 }
 
+/** R2-W1（评审环 round2）：shapeOf 求值点在 emit 兜底之外（实参先求值）——
+ * 抛错 getter/Proxy 陷阱载荷会逃逸 handler 炸宿主 dispatch；包一层后 exotic
+ * 载荷降级为占位符，探针恒不炸宿主。 */
+function shapify(a: unknown): unknown {
+  try {
+    return shapeOf(a)
+  } catch {
+    return "‹unshapable›"
+  }
+}
+
 export function apply(ctx: unknown): void {
   const c = ctx as { on: (ev: string, fn: (...args: unknown[]) => unknown) => void }
+  let summaryFired = false
   emit({
     ev: "__probe__", pid: process.pid, ppid: process.ppid,
     cwd: process.cwd(), node: process.version,
@@ -141,7 +153,7 @@ export function apply(ctx: unknown): void {
       const n = (counts.get(ev) ?? 0) + 1
       counts.set(ev, n)
       const detailed = n <= DETAIL_FIRST || (n - DETAIL_FIRST) % TICK_EVERY === 0
-      if (detailed) emit({ ts: Date.now(), ev, seq: n, args: args.map((a) => shapeOf(a)) })
+      if (detailed) emit({ ts: Date.now(), ev, seq: n, args: args.map(shapify) })
       const next = args[args.length - 1]
       if (typeof next !== "function") return undefined
       return (next as () => unknown)() // AsyncIterable 同步直通，绝不劫持
@@ -155,18 +167,22 @@ export function apply(ctx: unknown): void {
       // 限流：前 3 次全量形状，其后每 20 次一行 tick（流式/捕获流防刷屏）；
       // waterfall 事件限流下仍必须 next() 透传（否则劫持循环语义）。
       const detailed = n <= DETAIL_FIRST || (n - DETAIL_FIRST) % TICK_EVERY === 0
-      if (detailed) emit({ ts: Date.now(), ev, seq: n, args: args.map((a) => shapeOf(a)) })
+      if (detailed) emit({ ts: Date.now(), ev, seq: n, args: args.map(shapify) })
       // R3（评审环）：非 wf 事件若实测带末参函数（静态 mode 误判/未知面），
       // 同样按 next 透传——守卫对称化，绝不吞链。
       const next = args[args.length - 1]
       if (typeof next !== "function") return undefined
       const res = await (next as () => Promise<unknown>)()
-      if (detailed && isWf) emit({ ts: Date.now(), ev: `${ev}/res`, seq: n, res: shapeOf(res) })
+      if (detailed && isWf) emit({ ts: Date.now(), ev: `${ev}/res`, seq: n, res: shapify(res) })
       return res
     }
   }
 
   function summary(): void {
+    // S1（评审环 round2）：自然退出 beforeExit＋exit 双钩都会触发——守卫防
+    // naive 消费端累加双计（内容幂等，但输出恰一条更干净）。
+    if (summaryFired) return
+    summaryFired = true
     emit({ ev: "__summary__", counts: Object.fromEntries(counts) })
   }
 

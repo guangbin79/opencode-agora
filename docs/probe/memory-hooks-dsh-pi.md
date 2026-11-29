@@ -4,7 +4,7 @@
 
 **探针**：`dsh-shim/probe-memory-hooks.ts`（cordis overlay，`-insert` 装载，与生产 shim 同机制）、`pi-shim/probe-memory-hooks.ts`（pi 扩展，`-e` jiti 直载）。均为纯观察者：一切 waterfall log-then-`next()` 透传、pi handler 恒返回 `undefined`，零 block 零改写。事件清单来源：dsh 0.2.2-rc.5 全包 `Events` 接口静态扫描（dsh-agent/-loop/-session/-llm/-system-prompt/-workflow/-subagent/-tools/-api-session-controller，110 键全目录）＋ pi 1.7.0 `dist/core/extensions/types.d.ts` `ExtensionAPI.on` 枚举 40 键中订阅 39（`project_trust` 已证面 F189 不重复）；实测＝探针订阅后在真实回合里看谁真触发。
 
-**运行形态**（可复跑）：run-worker.sh / run-pi-worker.sh 同款容器——`--network=host`＋`-u` 宿主 UID＋GLM 经 `-e` 进程 env（零落盘）＋任务 env 挂载 `/work/task-env`＋仓 ro 挂载 `/work/repo`；dsh 探针 overlay yml 与 `cordis.worker.yml` 同源（仅 insert 探针），pi 探针经 `PI_EXTENSIONS` 装载、`pi-shim/driver.mjs`（严格 0x0A 字节切帧 RPC）驱动。场景＝每宿主一个「read README.txt → write note.txt → 总结」回合（pi 另加第二回合复读 note.txt）。**实测结果（评审环修复后终跑）：dsh rc=0、note.txt 落盘、21 事件种 68 行＋`__summary__` 真值计数；pi rc=0、两回合 settled、23 事件种 73 行＋exit 钩 `__summary__` 真值计数**（探针原始 JSONL 留运行目录；「实测次数」一律取 `__summary__` 计数——落盘行数是限流投影非频次，见 §6.5）。
+**运行形态**（可复跑）：run-worker.sh / run-pi-worker.sh 同款容器——`--network=host`＋`-u` 宿主 UID＋GLM 经 `-e` 进程 env（零落盘）＋任务 env 挂载 `/work/task-env`＋仓 ro 挂载 `/work/repo`；dsh 探针 overlay yml 与 `cordis.worker.yml` 同源（仅 insert 探针），pi 探针经 `PI_EXTENSIONS` 装载、`pi-shim/driver.mjs`（严格 0x0A 字节切帧 RPC）驱动。场景＝每宿主一个「read README.txt → write note.txt → 总结」回合（pi 另加第二回合复读 note.txt）。**实测结果（评审环修复后终跑）：dsh rc=0、note.txt 落盘、21 事件种 68 行＋`__summary__` 真值计数；pi rc=0、两回合 settled、23 事件种 70 行＋exit 钩 `__summary__` 真值计数**（流式帧计数逐跑漂移——assistant-stream 145↔178、message_update 112↔148，属 LLM 流非确定性，结构面稳定）。事件清单与计数来自探针原始 JSONL（留运行目录；「实测次数」一律取 `__summary__` 计数——落盘行数是限流投影非频次，见 §6.5）。
 
 ## 1. dsh 拦截位清单（0.2.2-rc.5，实测）
 
@@ -17,7 +17,7 @@
 | `agent/status` | emit | `{agent, status:"running"⇄"idle"}` | **轮次边界**（用户回合级：running 起、idle 止） | 2 |
 | `agent/pre-step` | wf | `{messages:[UserMessage], turn:1, step:1, signal, modelSelection, agent}` → 返回 `{kind:"enter", messages:[…]}` | **每步生成前**（step＝LLM 调用）：可拒步或**替换入步用户消息批**——召回注入主位 | 3 |
 | `agent/request` | wf | `{turn, step, signal, agent}` → `{provider, model}` | 调用配置替换；**JSDoc 标 deprecated 勿新增监听** | 3 |
-| `agent/assistant-stream` | emit | `{frame:{type:"start"/"end", attemptId, revision, turn, step, index, outcome}}` | 流式帧级捕获（assistant 出站） | 145 |
+| `agent/assistant-stream` | emit | `{frame:{type:"start"/"end", attemptId, revision, turn, step, index, outcome}}` | 流式帧级捕获（assistant 出站） | 178 |
 | `agent/turn-stopping` | async | `{turn, signal}` | 回合停止边界 | 1 |
 | `agent/inbox/inserted` / `claimed` | emit | `{message:{role:"user",…}}` / `＋turn` | 用户入信箱/认领（捕获用户输入的最早位） | 1/1 |
 | `session/created` / `disposed` | emit | `(session)`，`session.header:{id, createdAt, cwd}` | 会话生命周期（store 面） | 1/1 |
@@ -29,7 +29,7 @@
 | `tools/execute` / `tools/post-execute` | wf | `({token, callId, rootCallId, name, signal, agent}, result, next)` | 工具执行/结果可改写位（判定面 pre-execute/change 已证 F181/F182 不列） | 2/2 |
 | `tools/result` | 同步 emit | `(exec, result)` | **工具结果捕获**（只读、无 next） | 2 |
 | `subagent/provider-added` / `removed` | emit | `("spawn"/"fork", {capabilities, inheritsParentContext})` | 嵌套 agent 供给面观察 | 2/2 |
-| `workflow/*`、`api-session/*`、`session-telemetry/record`、`agent/inbox/discarded`、`agent/error`、`llm/models-updated` | — | — | 事件面存在、本场景未触发（无编排/API 面/错误路径） | 0 |
+| `workflow/*`、`api-session/*`、`session-telemetry/record`、`agent/inbox/discarded`、`agent/error`、`agent/request-error`、`agent-loop/config-start-failed`、`llm/models-updated`、`llm/adapters-updated` | — | — | 事件面存在、本场景未触发（无编排/API 面/错误路径） | 0 |
 
 `session/event` 完整流直方图（session.v4.jsonl 持久日志 28 事件，与 `session/event` 计数同源）：`session(1) permission/preset(1) sandbox/mode(1) approval/policy(1) agent/inbox/spliced(2) turn/start(1) step/start(3) system/message(1) user/message(2) request/header(1) request/context(1) session/title(2) session/title-llm-request(1) assistant/message(3) tool/call(2) tool/result(2) step/end(3) turn/end(1)`——**用户/assistant 消息、工具调用与结果、轮步边界全部经此一条流可捕获**。
 
@@ -46,16 +46,16 @@ handler 统一 `(event, ctx)`——`ctx` 携带 `ui.*` 与 `sessionManager`（�
 | `agent_before_settle` | `BoundaryState{entries, continue, context:{contextEntries, contextMessages}, outcome}` → Result `{entries?, continue?}` | 回合收口前（可续一轮：continue） | 2 |
 | `agent_settled` | `{aborted}` | 回合终态（无自动续行后） | 2 |
 | `turn_start` / `turn_end` | `{turnIndex, timestamp}` / `BoundaryState＋{message, toolResults, messageEntryId, toolResultEntryIds}` → BoundaryResult | **LLM 轮边界**（turn＝一次模型回合）；turn_end 携全轮消息＋工具结果＋上下文预览 | 5/5 |
-| `message_start` / `update` / `end` | `({message:{role, content, …}})`；message_end → **Result `{message?}`** | **出站消息流**（role: system/user/assistant/toolResult；assistant 含 usage/stopReason 等） | 11/148/11 |
+| `message_start` / `update` / `end` | `({message:{role, content, …}})`；message_end → **Result `{message?}`** | **出站消息流**（role: system/user/assistant/toolResult；assistant 含 usage/stopReason 等） | 11/112/11 |
 | `context` / `context_with_system` | `{messages:AgentMessage[]}`（5 次调用逐次增长，实测 1→3→5→…） → **Result `{messages?}`** | **每次 LLM 调用前**：可替换全对话（不含/含 system）——**逐调用召回注入主位** | 5/5 |
 | `before_provider_request` | `{payload:unknown}` → Result | 出站请求体边界（provider 私有形状） | 5 |
 | `before_provider_headers` | `{headers}` | 出站请求头原位改（注入 session 头） | 5 |
-| `after_provider_response` / `provider_stream_event` | 响应/流帧通知 | 出站响应捕获（流帧级） | 5/140 |
+| `after_provider_response` / `provider_stream_event` | 响应/流帧通知 | 出站响应捕获（流帧级） | 5/108 |
 | `tool_call` | `{toolName, toolCallId, input, parentToolCallId?}` → Result `{block, reason}` | 工具调用拦截（**block 语义 F185 已证在用**——本探针只观察） | 3 |
 | `tool_result` | 分工具类型 Result `{content, details, structuredContent, isError, usage}` | **工具结果捕获＋可改写** | 3 |
 | `tool_execution_start` / `end` | `{toolCallId, toolName, args, parentToolCallId?}` | 工具执行观察（RPC stdout 同源流） | 3/3 |
 | `resources_discover` | 启动时 | 资源发现位 | 1 |
-| 未触发 | `session_info_changed`、`session_before_switch/fork/compact`、`session_compact*`、`session_before_tree/tree`、`mcp_servers_change`、`cache_warming_decision`、`model_select`、`thinking_level_select`、`user_bash`、`ui_prompt_*` | 事件面存在、本场景未涉及（切换/压缩/MCP 变更等路径） | 0 |
+| 未触发 | `session_info_changed`、`session_before_switch/fork/compact`、`session_compact*`、`session_before_tree/tree`、`mcp_servers_change`、`cache_warming_decision`、`model_select`、`thinking_level_select`、`user_bash`、`ui_prompt_*`、`tool_execution_update` | 事件面存在、本场景未涉及（切换/压缩/MCP 变更/工具过程更新等路径） | 0 |
 
 ## 3. 拦截位×宿主矩阵（记忆适配需求视图）
 
@@ -132,7 +132,7 @@ pi.on("message_end", (ev) => { if (ev.message.role === "assistant") capture(ev.m
 1. **dsh `llm/stream` 同步返回铁律**（首跑实测炸点）：dispatch 直接 `yield*` 监听器返回值，不解包 Promise——async handler 即报 `yield* (intermediate value) is not async iterable` 炸整回合。必须同步 `return next()`；包流须同步返回 async generator。
 2. **pi RPC 帧纪律**（复用 F185，勿重踩）：帧按字节 0x0A 切（禁 readline/read(n) 攒帧）；流式期 `prompt` 直拒（按 `get_state.isStreaming` 分流）——适配器侧驱 pi 会话照 `pi-shim/driver.mjs` 抄。
 3. **dsh waterfall 注册面**：pre-step 缺省监听器（model-selection）先于探针运行且会改消息批（实测 1 消息入、2 消息出）——适配器注入要考虑与缺省监听器的叠加顺序（先注册先生效）。
-4. **高频流面限流**：assistant-stream 百帧级/回合（实测 145 帧）、message_update 148 帧/两回合——记忆捕获勿逐帧做 I/O，攒回合末（turn_end/session/event 批）落盘。
+4. **高频流面限流**：assistant-stream 百帧级/回合（实测 145↔178 帧逐跑漂移）、message_update 112 帧/两回合——记忆捕获勿逐帧做 I/O，攒回合末（turn_end/session/event 批）落盘。
 5. **探针计数语义（评审环 R4 实证坑）**：限流探针的落盘行数≠事件发生次数（前 3 全量＋每 20 tick——发生 4-22 次的事件只留 3 行）；dsh 侧真值取 `__summary__` 计数（自然退出 beforeExit 落表），pi 侧 canonical 配方（driver SIGTERM→process.exit）必须经 exit 钩汇总——适配器复用同款探针时勿拿行数当频次做容量规划。
 
 ## 7. 证据与复跑

@@ -110,7 +110,19 @@ function shapeOf(v: unknown, depth = 0): unknown {
   return out
 }
 
+/** R2-W1（评审环 round2）：shapeOf 求值点在 emit 兜底之外（实参先求值）——
+ * 抛错 getter/Proxy 陷阱载荷会逃逸 handler 炸宿主 dispatch；包一层后 exotic
+ * 载荷降级为占位符，探针恒不炸宿主。 */
+function shapify(a: unknown): unknown {
+  try {
+    return shapeOf(a)
+  } catch {
+    return "‹unshapable›"
+  }
+}
+
 export default function (pi: LoosePi): void {
+  let summaryFired = false
   emit({
     ev: "__probe__", pid: process.pid, ppid: process.ppid,
     cwd: process.cwd(), node: process.version,
@@ -132,13 +144,17 @@ export default function (pi: LoosePi): void {
       counts.set(ev, n)
       // 限流：前 3 次全量形状，其后每 20 次一行 tick（message_update/provider_stream_event 防刷屏）
       if (n <= DETAIL_FIRST || (n - DETAIL_FIRST) % TICK_EVERY === 0) {
-        emit({ ts: Date.now(), ev, seq: n, args: args.map((a) => shapeOf(a)) })
+        emit({ ts: Date.now(), ev, seq: n, args: args.map(shapify) })
       }
       return undefined // 观察者：永不 block、永不改写（可改写面的语义由报告静态引证）
     }
   }
 
   function summary(): void {
+    // S1（评审环 round2）：自然退出 beforeExit＋exit 双钩都会触发——守卫防
+    // naive 消费端累加双计（内容幂等，但输出恰一条更干净）。
+    if (summaryFired) return
+    summaryFired = true
     emit({ ev: "__summary__", counts: Object.fromEntries(counts) })
   }
 
