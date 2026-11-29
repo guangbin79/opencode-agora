@@ -28,6 +28,15 @@ class PyprojectContractTest(unittest.TestCase):
         # Req: F192——1.0 里程碑；pyproject 动态 version 的唯一源
         self.assertEqual(agorad.main._VERSION, "1.0.0")
 
+    def test_version_constants_aligned(self):  # Req: F223
+        """狗粮 Day 0 小项：serverv3（service.json version）与 agora_mcp（MCP
+        壳）各自 _VERSION="0.1.0" 未跟 F192 更名——对齐 1.0.0（import 会环
+        ＝main 装配引 serverv3，恒字面量对齐防再漂移）。"""
+        from agorad import serverv3
+        self.assertEqual(serverv3._VERSION, "1.0.0")
+        import agora_mcp
+        self.assertEqual(agora_mcp._VERSION, "1.0.0")
+
     def test_installer_dist_name_matches_pyproject(self):
         # Req: F192——agora-install 运行时 dist 查找与 pyproject name 同源（防再漂移）；
         # share/opencode-agora 数据面键是 installer 路径契约、不随 dist 名走（find_share_dir 既有锚）

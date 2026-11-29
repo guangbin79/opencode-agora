@@ -194,6 +194,12 @@ class StubOpencode:
                 parts, _ = self._route()
                 with stub.lock:
                     if len(parts) == 2 and parts[0] == "session":
+                        s = stub.sessions.get(parts[1])
+                        if not s or s.get("dead"):
+                            # 未知/墓碑＝404（对齐真服务 SessionNotFoundError；
+                            # Req: F223 terminate 幂等判死面）
+                            self._json(404, self._not_found(parts[1]))
+                            return
                         stub.sessions.pop(parts[1], None)
                         self.send_response(204)
                         self.end_headers()

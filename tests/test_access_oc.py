@@ -35,6 +35,19 @@ class TestAccessOc(unittest.TestCase):
         # inject 契约同归 False（失败留库待补拉），cancel/通知链不因之 400。
         self.assertFalse(self.oc.inject("main", "hello"))
 
+    def test_terminate_live_session_true(self):  # Req: F223 worker 收割终止面
+        sid = self.oc.create("/tmp/env", "BOOT")
+        self.assertTrue(self.oc.terminate(sid))
+        self.assertFalse(self.oc.alive(sid))  # 终止＝会话已删
+
+    def test_terminate_dead_session_false_idempotent(self):  # Req: F223
+        sid = self.oc.create("/tmp/env", "BOOT")
+        self.stub.kill(sid)  # 墓碑＝死会话（GET/prompt/DELETE 均 404）
+        self.assertFalse(self.oc.terminate(sid))  # 已死幂等 False 不抛
+
+    def test_terminate_unknown_sid_false(self):  # Req: F223
+        self.assertFalse(self.oc.terminate("no-such-sid"))
+
     def test_inject_notify_synthetic_resume_true(self):  # Req: F76
         """notify 通道（gt-5bc312 勘误）＝synthetic resume:true——落合成消息并调度
         回合（弹消息通知、无选择框）；死会话/非 ses 形同 inject 契约归 False。"""

@@ -20,7 +20,9 @@ done 受理点采集落行＋board full_view 投影/按 model 分桶——v2 cor
 import contextlib
 import dataclasses
 import os
+import signal
 import stat
+import subprocess
 import unittest
 
 from agorad import adapter
@@ -155,6 +157,8 @@ class OcStub:
         self.msgs_fail = False  # 读面不可达（负路径象限）
         self.detail = {}  # Req: F212 (F28) sid -> 会话详情 dict；缺 sid＝死会话
         self.down = False  # True＝oc 不可达（session 抛）
+        self.terminated = []  # Req: F223 terminate 调用记录（断言恰一次）
+        self.term_fail = False  # True＝终止面抛（负路径象限）
 
     def create(self, env, boot, title=None, model=None):
         if self.fail:
@@ -173,6 +177,12 @@ class OcStub:
         if self.down:
             raise RuntimeError("oc down")
         return self.detail.get(sid)
+
+    def terminate(self, sid):  # Req: F223 worker 收割终止面（access/oc.py 同源）
+        if self.term_fail:
+            raise RuntimeError("oc down")
+        self.terminated.append(sid)
+        return sid in self.detail  # 活会话 True；死/未知 False（幂等）
 
     def inject(self, sid, text, model=None):
         self.injects.append((sid, text))
@@ -750,6 +760,143 @@ class TestCancelBusy(_Base):  # 断言14：Req: F212（F28 防误杀忙碌闸＋
         self.assertEqual(self.storage.get_task(tid).state, "cancelled")
         self.assertIsNone(self.storage.get_credential("ses-w9"))  # 撤牌照常
         self.assertIn(f"/tmp/envs/ag-b10", self.gitx.removed)  # 回收照常
+
+
+
+class TestWorkerHarvest(_Base):  # Req: F223 断言14
+    """旧 worker 收割四象限（v2 事故④/续10/续13：重派/cancel 只作废旧凭据
+    不终止旧会话——旧会话继续写 env，F211/F217/F213 三实证）：
+    oc 终止面（DELETE 旧 sid 恰一次）＋/proc 兜底扫帚，best-effort 恒不阻断
+    主流程；审计 worker_harvest/worker_harvest_failed（task 维度）；纯
+    no-op（已死零进程）零审计；v1 范围＝opencode 宿主（dsh/pi 留位）。"""
+
+    def _stub_sweep(self, procs=0):
+        """扫帚桩：记录触发（sid 列表）＋可控产出（杀死进程数）。"""
+        swept = []
+        self.svc._sweep_worker_procs = (
+            lambda sid: (swept.append(sid), procs)[1])
+        return swept
+
+    def test_redispatch_harvests_old_worker_once(self):  # 正常象限
+        tid = self.seed("ag-h1", state="blocked", worker_sid="ses-old1",
+                        env_dir="/tmp/envs/ag-h1")
+        self.oc.detail["ses-old1"] = {"time": {"updated": 1, "idle": 0}}
+        swept = self._stub_sweep(procs=2)
+        res = self.svc.dispatch(tid, DISPATCHER, "dispatcher")
+        self.assertTrue(res["token"])
+        self.assertEqual(self.oc.terminated, ["ses-old1"])  # 旧 sid 恰一次
+        self.assertEqual(swept, ["ses-old1"])  # 进程扫帚触发
+        self.assertEqual(self.storage.get_task(tid).worker_sid,
+                         "ses-w1")  # 新 worker 照常起（首个 create）
+        evs = [e for e in self.storage.events_for_task(tid)
+               if e.event == "worker_harvest"]
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0].detail["worker"], "ses-old1")
+        self.assertIn("oc_terminated", evs[0].detail["note"])
+        self.assertIn("procs=2", evs[0].detail["note"])
+
+    def test_oc_failure_sweeps_anyway_and_flow_unblocked(self):  # 负路径象限
+        tid = self.seed("ag-h2", state="blocked", worker_sid="ses-old1",
+                        env_dir="/tmp/envs/ag-h2")
+        self.oc.term_fail = True  # oc 终止面失败
+        swept = self._stub_sweep(procs=1)
+        res = self.svc.dispatch(tid, DISPATCHER, "dispatcher")
+        self.assertTrue(res["token"])  # 主流程不阻断
+        self.assertEqual(swept, ["ses-old1"])  # 进程兜底仍执行
+        self.assertEqual(self.storage.get_task(tid).state, "dispatched")
+        self.assertIn("worker_harvest_failed", self.events(tid))
+
+    def test_sweep_failure_audits_and_new_worker_alive(self):  # 崩溃恢复象限
+        tid = self.seed("ag-h3", state="blocked", worker_sid="ses-old1",
+                        env_dir="/tmp/envs/ag-h3")
+        self.oc.detail["ses-old1"] = {"time": {"updated": 1, "idle": 0}}
+
+        def boom(sid):
+            raise RuntimeError("sweep blew")
+        self.svc._sweep_worker_procs = boom
+        res = self.svc.dispatch(tid, DISPATCHER, "dispatcher")
+        self.assertTrue(res["token"])  # 收割中途失败不阻断重派
+        self.assertEqual(self.oc.terminated, ["ses-old1"])  # oc 面先成
+        t = self.storage.get_task(tid)
+        self.assertEqual((t.state, t.worker_sid), ("dispatched", "ses-w1"))
+        self.assertIn("worker_harvest_failed", self.events(tid))
+
+    def test_dead_old_worker_zero_audit(self):  # 幂等象限
+        tid = self.seed("ag-h4", state="blocked", worker_sid="ses-old1",
+                        env_dir="/tmp/envs/ag-h4")
+        swept = self._stub_sweep(procs=0)  # 旧会话已死零进程＝纯 no-op
+        self.svc.dispatch(tid, DISPATCHER, "dispatcher")
+        self.assertEqual(self.oc.terminated, ["ses-old1"])  # 判死恰一次
+        self.assertEqual(swept, ["ses-old1"])
+        self.assertNotIn("worker_harvest", self.events(tid))
+        self.assertNotIn("worker_harvest_failed", self.events(tid))
+
+    def test_cancel_harvests_old_worker_once(self):
+        tid = self.seed("ag-h5", state="dispatched", worker_sid="ses-w9",
+                        env_dir="/tmp/envs/ag-h5")
+        # 活而空闲（updated<idle）→ 非_busy 直取；terminate＝True
+        self.oc.detail["ses-w9"] = {"time": {"updated": 0, "idle": 1}}
+        swept = self._stub_sweep(procs=3)
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})
+        self.assertEqual(self.oc.terminated, ["ses-w9"])
+        self.assertEqual(swept, ["ses-w9"])
+        self.assertIn("worker_harvest", self.events(tid))
+        self.assertIn(f"/tmp/envs/ag-h5", self.gitx.removed)  # env 回收照旧
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 0})  # 冻结幂等空过
+        self.assertEqual(self.oc.terminated, ["ses-w9"])  # 勿重复收割
+        self.assertEqual(swept, ["ses-w9"])
+
+    def test_dsh_worker_not_harvested_v1(self):  # v1 范围＝opencode 宿主
+        tid = self.seed("ag-h6", state="dispatched", worker_sid="ses-w9",
+                        harness="dsh", env_dir="/tmp/envs/ag-h6")
+        swept = self._stub_sweep()
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})
+        self.assertEqual(self.oc.terminated, [])  # dsh 容器收割留位后续
+        self.assertEqual(swept, [])
+        self.assertNotIn("worker_harvest", self.events(tid))
+        self.assertNotIn("worker_harvest_failed", self.events(tid))
+
+    def test_real_sweep_exact_value_match_kills_only_matched(self):
+        """真扫帚（不桩）：/proc environ 按精确值匹配＋SIGTERM 收割；
+        子串嵌入/无关进程不误伤（同机多任务常态——误伤即事故）。"""
+        sid = "ses-sweep-real"
+        env = dict(os.environ, OPENCODE_SESSION_ID=sid)
+        victim = subprocess.Popen(["sleep", "300"], env=env)
+        near = subprocess.Popen(  # sid 仅作子串嵌入另一变量值＝不匹配
+            ["sleep", "300"], env=dict(os.environ, NEAR=f"x{sid}y"))
+        decoy = subprocess.Popen(["sleep", "300"])
+        try:
+            self.assertEqual(self.svc._sweep_worker_procs(sid), 1)
+            victim.wait(timeout=3)  # 被 TERM 收割（存活即 TimeoutExpired 炸）
+            self.assertEqual(victim.poll(), -signal.SIGTERM)
+            self.assertIsNone(near.poll())  # 子串嵌入不误伤
+            self.assertIsNone(decoy.poll())  # 无关进程不误伤
+        finally:
+            for p in (near, decoy):
+                p.kill()
+                p.wait()
+            if victim.poll() is None:
+                victim.kill()
+                victim.wait()
+
+    def test_real_sweep_kills_matched_tree(self):
+        """真扫帚：父子两进程（env 继承）全树收割——sh fork 后台 sleep 再
+        exec sleep（Popen 返回即 fork 已完成，无竞态）。"""
+        sid = "ses-sweep-tree"
+        env = dict(os.environ, OPENCODE_SESSION_ID=sid)
+        parent = subprocess.Popen(
+            ["/bin/sh", "-c", "sleep 300 & exec sleep 300"], env=env)
+        try:
+            self.assertEqual(self.svc._sweep_worker_procs(sid), 2)  # 全树
+            parent.wait(timeout=3)  # 父被 TERM（存活即炸）
+            self.assertEqual(parent.poll(), -signal.SIGTERM)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+                parent.wait()
 
 
 

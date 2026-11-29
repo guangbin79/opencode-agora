@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 PROTOCOL_VERSION = "2024-11-05"
-_VERSION = "0.1.0"
+_VERSION = "1.0.0"  # Req: F223 对齐 pyproject 单源（agorad.main._VERSION；独立单文件不 import agorad——字面量防再漂移）
 
 _ERROR_CODES = {400: -32602, 401: -32001, 403: -32003, 404: -32004,
                 409: -32009, 500: -32603}

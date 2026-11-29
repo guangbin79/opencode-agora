@@ -182,6 +182,18 @@ class Oc:
     def alive(self, sid: str) -> bool:
         return self.session(sid) is not None
 
+    def terminate(self, sid: str) -> bool:
+        """会话终止（Req: F223 worker 收割面）：DELETE /session/{sid}（与
+        create 清理面同端点语义）。2xx→True；404/400（会话已死/未知）→
+        False 幂等；其余照抛 OcUnavailable。"""
+        try:
+            self._delete(f"/session/{sid}")
+            return True
+        except OcUnavailable as e:
+            if e.status in (400, 404):
+                return False
+            raise
+
     def probe(self) -> dict:
         info = self._get("/info")
         return {"ok": True, "oc_version": info.get("version")}

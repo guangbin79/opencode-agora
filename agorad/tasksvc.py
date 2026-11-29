@@ -25,6 +25,7 @@ import os
 import pathlib
 import re
 import secrets
+import signal
 import sys
 import time
 import typing
@@ -57,6 +58,8 @@ EV_CREATED = "task_created"
 EV_DISPATCHED = "dispatched"
 EV_CANCELLED = "cancelled"
 EV_CANCEL_BUSY = "cancel_rejected_busy"  # Req: F28 防误杀：busy 拒绝专属审计行（v2 同名）
+EV_HARVEST = "worker_harvest"  # Req: F223 旧 worker 收割（重派/cancel 两收口）
+EV_HARVEST_FAILED = "worker_harvest_failed"  # Req: F223 收割组件失败（best-effort 留痕）
 EV_DENIED = "auth_denied"
 EV_REJECTED = "dispatch_rejected"
 EV_REJECTED_VERIFY = "dispatch_rejected_verify_missing"
@@ -597,6 +600,9 @@ class TaskService:
             self._unlink_secret(dispatch_secret_key(tid, old_token))
         if msg is not None:
             self._msg.dispatch(msg.id)  # 提交后 at-least-once 补投
+        if t.worker_sid:  # Req: F223 重派收割旧 worker（best-effort 不阻断）
+            self._harvest_worker(tid, t.worker_sid, t.harness, actor_sid,
+                                 "tasksvc:redispatch")
         return {"token": token, "worker_sid": wsid, "env": env,
                 "credential": cred_path}
 
@@ -798,6 +804,10 @@ class TaskService:
         # 撤牌双删（DB 行外同清 secret 文件；Req: F152＝本尊＋既录键位）
         self._remove_credential_file(
             tid, revoke.token if revoke is not None else None)
+        if task.worker_sid:  # Req: F223 取消收割旧 worker——先于 env 回收
+            # （旧会话停在写面上再删树，F213 楔死判例；best-effort 不阻断）
+            self._harvest_worker(tid, task.worker_sid, task.harness, sid,
+                                 "tasksvc:settle_cancel")
         self._reclaim_env(tid, task.env_dir, sid, "tasksvc:settle_cancel")  # Req: ag-0e6ca3
         return True
 
@@ -1415,6 +1425,99 @@ class TaskService:
         if not isinstance(tid, str) or not tid or "/" in tid or "\\" in tid:
             raise ContractError("invalid_argument",
                                 f"tid 形态非法（收到 {tid!r}）", {"task": tid})
+
+    def _harvest_worker(self, tid, worker_sid, harness, actor, site):
+        """Req: F223 — 旧 worker 收割（best-effort，恒不阻断主流程）：重派/
+        cancel 只作废旧凭据不终止旧会话（v2 事故④/续10/续13，旧会话继续写
+        env——F211/F217/F213 三实证）。两件：①oc 终止面（DELETE 旧会话）；
+        ②/proc 兜底进程扫帚（environ 按 worker_sid 精确值匹配，禁宽
+        pkill——同机多任务常态，误伤即事故）。有实效或组件失败才落审计
+        （worker_harvest/worker_harvest_failed，task 维度）；纯 no-op（已死
+        零进程）零审计＝幂等重入不重复收割。oc 失败→扫帚仍执行。"""
+        if not worker_sid:
+            return
+        if (harness or "opencode") != "opencode":
+            return  # v1 收割范围＝opencode 宿主；dsh/pi 容器收割后续留位
+        note, failed, acted = [], False, False
+        try:
+            ok = self._oc.terminate(worker_sid)
+            note.append("oc_terminated" if ok else "oc_dead")
+            acted = acted or ok
+        except Exception as e:
+            failed = True
+            note.append(f"oc_error:{e}")
+        try:
+            n = self._sweep_worker_procs(worker_sid)
+            note.append(f"procs={n}")
+            acted = acted or n > 0
+        except Exception as e:
+            failed = True
+            note.append(f"sweep_error:{e}")
+        if not acted and not failed:
+            return
+        try:
+            with self._store.uow():
+                self._store.append_event(self._ev(
+                    self._now(), actor,
+                    EV_HARVEST_FAILED if failed else EV_HARVEST, tid,
+                    {"worker": worker_sid,
+                     "note": (site + ";" + ";".join(note))[:200]}))
+        except Exception:
+            pass  # 尽力而为（观测面病不断主流程——_reclaim_env 同口径）
+
+    def _sweep_worker_procs(self, worker_sid):
+        """Req: F223 兜底进程扫帚：/proc/*/environ 按精确值匹配（仅环境
+        变量值恰等于 worker_sid——子串/嵌入不算，防误伤）→进程树深度降序
+        SIGTERM（叶子先死＝vi/git 事务面安全中止，F213 判例：先杀编辑器；
+        env 继承使子孙全数在匹配集内）。回 SIGTERM 达成数；扫描-击杀窗内
+        自死（ESRCH）幂等跳过不计数。"""
+        me, want = os.getpid(), worker_sid.encode()
+        matched = []
+        for ent in os.listdir("/proc"):
+            if not ent.isdigit() or int(ent) == me:
+                continue
+            try:
+                raw = pathlib.Path(f"/proc/{ent}/environ").read_bytes()
+            except OSError:
+                continue  # 权限（他 uid）/消失——常态跳过
+            if want not in raw:
+                continue
+            for kv in raw.split(b"\0"):
+                _, sep, val = kv.partition(b"=")
+                if sep and val == want:
+                    matched.append(int(ent))
+                    break
+        if not matched:
+            return 0
+        depths = {pid: self._proc_depth(pid) for pid in matched}
+        killed = 0
+        for pid in sorted(matched, key=lambda p: depths[p], reverse=True):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            killed += 1
+        return killed
+
+    @staticmethod
+    def _proc_depth(pid):
+        """/proc/<pid>/stat PPid 链步数（谱系深度）——子进程恒深于父，
+        匹配集按深度降序杀＝先叶子后根。comm 字段可含空格/括号，取末个
+        ')' 之后解析；读失败/断链视 0（防环：seen 截断）。"""
+        depth, seen = 0, {pid}
+        while True:
+            try:
+                stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+            except (OSError, ValueError):
+                return depth
+            try:
+                ppid = int(stat[stat.rfind(")") + 2:].split()[1])
+            except (IndexError, ValueError):
+                return depth
+            if ppid <= 1 or ppid in seen:
+                return depth
+            seen.add(ppid)
+            pid, depth = ppid, depth + 1
 
     def _reclaim_env(self, tid, env_dir, actor, site):  # Req: ag-0e6ca3
         """env 回收前置审计（task._reclaim_env 同款）：任务 id＋resolve 后路径

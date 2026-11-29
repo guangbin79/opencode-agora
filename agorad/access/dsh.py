@@ -610,6 +610,11 @@ class HarnessRouter:
     def session(self, sid):
         return self._route(sid).session(sid)
 
+    def terminate(self, sid):
+        # Req: F223 worker 收割终止面（v1＝oc 宿主；dsh/pi 容器收割后续留位
+        # ——tasksvc 恒按任务 harness 闸在非 oc 宿主跳过收割，路由面仅 oc sid）
+        return self._route(sid).terminate(sid)
+
     def last_message(self, sid):
         return self._route(sid).last_message(sid)
 

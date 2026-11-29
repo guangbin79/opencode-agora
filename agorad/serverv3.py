@@ -47,7 +47,7 @@ from agorad.gatedelivery import dirty_face_warning  # ag-9a680b 派发前脏仓�
 from agorad.healthsvc import KIND_STALLED
 from agorad.messaging import parse_noop  # Req: F174 前缀判定
 
-_VERSION = "0.1.0"
+_VERSION = "1.0.0"  # Req: F223 对齐 pyproject 单源（main._VERSION；import 会环——main 装配引本模块）
 _SERVICE_JSON = ".agora/service.json"
 _PULL_STATES = frozenset({"dispatched", "running", "done", "verify_failed",
                           "reopened", "blocked"})  # v2 cred 拉取面在飞口径
