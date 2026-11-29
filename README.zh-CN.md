@@ -97,7 +97,7 @@ agora-install
 
 装好后，你的会话获得三个 skill（agora-dispatch / agora-dispatch-gate / agora-ops）与 24 个 MCP 工具。没有后台规划器：与你对话的模型**就是**编排者——建单、`after:` 链、取消、失控应答，全部是模型基于对话上下文的实时决策。agorad 只做状态权威：verify 执行者、合并门、消息路由、审计账本。
 
-`$AGORA_HOME/wiki/` 下的 wiki 页（`tasks/` 服务独占前缀之外）经 `wiki_write`/`wiki_read` 开放。缺省写＝整页覆写；`mode:"append"`＝服务端原子追加（存储写锁内读-拼-写，原文无尾换行先补 `\n`）；`wiki_read` 返回页文本与 `hash`（sha256）——作 `expected_hash` 回传即得 CAS 防覆写：不匹配 409 拒写并回实况哈希，页面零改动（F180）。客户端「整页读→拼→写回」竞态（F106 事故形态）由服务端收口。
+`$AGORA_HOME/wiki/` 下的 wiki 页（`tasks/` 服务独占前缀之外）经 `wiki_write`/`wiki_read` 开放。缺省写＝整页覆写；`mode:"append"`＝服务端原子追加（存储写锁内读-拼-写，原文无尾换行先补 `\n`）；`wiki_read` 返回页文本与 `hash`（sha256）——作 `expected_hash` 回传即得 CAS 防覆写：不匹配 409 拒写并回实况哈希，页面零改动（F180）。客户端「整页读→拼→写回」竞态（F106 事故形态）由服务端收口。wiki_write 的 path 以 wiki 根为基——勿带 `wiki/` 前缀（此类写被服务端拒收；带前缀会双层嵌套落 `wiki/wiki/`，F219）。
 
 ## 两道质量闸
 

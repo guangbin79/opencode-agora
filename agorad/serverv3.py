@@ -99,11 +99,17 @@ _TOOL_DESC = {
     "sleep": "本地休眠指定秒数（壳层本地执行，不经服务端 /v3）",
 }
 
+# Req: F219 wiki_write 前缀守卫拒因（词法快径＋resolve 后落点同判双位复用）
+_WIKI_PREFIX_DENY = ("wiki/ 前缀拒写（path 以 wiki 根为基，"
+                     "勿带 wiki/ 前缀，带前缀会双层嵌套）")
+
 
 def _input_schema(spec, field_over=None):
     props = {}
     for f, fs in spec.request.items():
         p = dict(field_over.get(f, {})) if field_over else {}
+        if fs.get("desc") and "description" not in p:
+            p["description"] = fs["desc"]  # Req: F219 参数口径进 MCP schema
         p.setdefault("type", ["string", "null"] if fs.get("nullable")
                      else fs["type"])
         if fs.get("enum") and "enum" not in p:
@@ -401,7 +407,15 @@ class _V3Handler(BaseHTTPRequestHandler):
                     "hash": hashlib.sha256(
                         text.encode("utf-8")).hexdigest()}
         if name == "wiki_write":
+            # Req: F219 前缀守卫：调用方带 wiki/ 前缀即双层嵌套落
+            # wiki/wiki/…，机械拒之。词法快径（先于 resolve 与任何落盘）
+            # ＋resolve 后落点同判（./wiki、x/../wiki 归一化绕过形——
+            # 与下方 tasks 守卫按落点判同法）
+            if params["path"] == "wiki" or params["path"].startswith("wiki/"):
+                raise ContractError("forbidden", _WIKI_PREFIX_DENY)
             p, inner = self._wiki_rel(params["path"])
+            if inner.parts and inner.parts[0] == "wiki":
+                raise ContractError("forbidden", _WIKI_PREFIX_DENY)
             if inner.parts and inner.parts[0] == "tasks":
                 # 独占守卫按 resolve 后落点判（词法 parts 可被 x/../tasks 绕过）
                 raise ContractError("forbidden",

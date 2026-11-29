@@ -252,6 +252,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F216 v3 切换附加：文档/提示面终态对齐（2026-11-29，ag-7a1644） → entries/F216.md
 - F217 dsh/pi 记忆拦截位探针（2026-11-29，ag-bfa9a0） → entries/F217.md
 - F218 v3 切换 Phase 4：删除 v2/SQLite＋缺省写死 v3+git（2026-11-29，ag-60f25c） → entries/F218.md
+- F219 wiki_write path 口径：wiki 根相对、勿带 wiki/ 前缀＋词法前缀守卫（2026-11-29，ag-8cf539） → entries/F219.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
 - ag-6099ba 并发附牌单飞——cred 拉取在途共享，灭空窗无牌拒（2026-11-05，ag-fc5db0 丢投实证根修） → entries/ag-6099ba.md
 - ag-830b1b gate verify 输出管道解码加固——errors=replace（2026-11-02，ag-fa17e4 三轮门崩根因收编） → entries/ag-830b1b.md

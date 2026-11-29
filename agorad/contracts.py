@@ -62,10 +62,12 @@ class ContractError(Exception):
 
 # ---- 字段规格与校验 ----
 
-def _f(type_, required=False, enum=None, nullable=False):
+def _f(type_, required=False, enum=None, nullable=False, desc=None):
     fs = {"type": type_, "required": required, "nullable": nullable}
     if enum is not None:
         fs["enum"] = tuple(enum)
+    if desc is not None:  # Req: F219 参数口径单源→MCP schema description
+        fs["desc"] = desc
     return fs
 
 
@@ -197,7 +199,9 @@ CATALOG = {
     "wiki_read": ToolSpec("wiki_read", {"path": _f("string", True)},
                           _ANY, "global", _BASE_ERR + ("not_found",)),
     "wiki_write": ToolSpec("wiki_write", {
-        "path": _f("string", True), "text": _f("string", True),
+        "path": _f("string", True,
+                   desc="path 以 wiki 根为基，勿带 wiki/ 前缀"
+                        "（带前缀会双层嵌套）"), "text": _f("string", True),
         # Req: F180 append 面＋CAS：mode 缺省 overwrite（旧行为）；
         # expected_hash＝wiki_read 返回 hash，不匹配 409 conflict
         "mode": _f("string", enum=("append", "overwrite")),
