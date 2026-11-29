@@ -175,10 +175,10 @@ class TestBuildRows(unittest.TestCase):
     def test_repo_column_from_project_dir(self):  # Req: gt-6def73
         s = snap(t1=trow(), t2=trow())
         s["tasks"]["t1"]["project_dir"] = "/home/u/myrepo"
-        s["tasks"]["t2"]["project_dir"] = "/x/opencode-agora__wt-1"
+        s["tasks"]["t2"]["project_dir"] = "/x/agents-agora__wt-1"
         repo = {r.tid: r.repo for r in task_rows(build_rows(s, [], now=NOW))}
         self.assertEqual(repo, {"t1": "myrepo",
-                                "t2": "opencode-agora__wt-1"})  # Path 尾段
+                                "t2": "agents-agora__wt-1"})  # Path 尾段
         s["tasks"]["t2"].pop("project_dir")
         repo = {r.tid: r.repo for r in task_rows(build_rows(s, [], now=NOW))}
         self.assertEqual(repo["t2"], "")  # 缺失空串

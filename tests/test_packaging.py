@@ -39,7 +39,7 @@ class PyprojectContractTest(unittest.TestCase):
 
     def test_installer_dist_name_matches_pyproject(self):
         # Req: F192——agora-install 运行时 dist 查找与 pyproject name 同源（防再漂移）；
-        # share/opencode-agora 数据面键是 installer 路径契约、不随 dist 名走（find_share_dir 既有锚）
+        # share/agents-agora 数据面键 Req: F228 随包名更名（find_share_dir 锚同步）
         src = (REPO / "agorad" / "installer.py").read_text(encoding="utf-8")
         name = re.search(r'name = "([^"]+)"', self.text).group(1)
         self.assertIn(f'metadata.distribution("{name}")', src)
@@ -58,14 +58,14 @@ class PyprojectContractTest(unittest.TestCase):
 
     def test_data_files_keys(self):
         for key in (
-            '"share/opencode-agora"',
-            '"share/opencode-agora/agora-plugin"',
-            '"share/opencode-agora/agora-plugin/core"',
-            '"share/opencode-agora/agora-plugin/tests"',
-            '"share/opencode-agora/skills/agora-dispatch"',
-            '"share/opencode-agora/skills/agora-ops"',
+            '"share/agents-agora"',
+            '"share/agents-agora/agora-plugin"',
+            '"share/agents-agora/agora-plugin/core"',
+            '"share/agents-agora/agora-plugin/tests"',
+            '"share/agents-agora/skills/agora-dispatch"',
+            '"share/agents-agora/skills/agora-ops"',
         ):
-            self.assertIn(f"{key} =", self.text)  # Req: F31；core 键 Req: F176；tests 键 Req: F207 re-done
+            self.assertIn(f"{key} =", self.text)  # Req: F31；core 键 Req: F176；tests 键 Req: F207 re-done；键名更名 Req: F228
 
     def test_plugin_data_files_match_repo(self):  # Req: F176
         """数据面清单↔仓内非测试 ts 盘点同步锁（防排除规则漂移静默漏装——
@@ -103,11 +103,11 @@ class EntryPointsTest(unittest.TestCase):
 
 
 class FindShareDirTest(unittest.TestCase):
-    """find_share_dir 命中与落空（Req: F31）。"""
+    """find_share_dir 命中与落空（Req: F31；段名更名 agents-agora Req: F228）。"""
 
     def test_hit(self):
-        hit = agorad.installer.find_share_dir(["../../../share/opencode-agora/install.sh"])
-        self.assertEqual(str(hit), "share/opencode-agora/install.sh")
+        hit = agorad.installer.find_share_dir(["../../../share/agents-agora/install.sh"])
+        self.assertEqual(str(hit), "share/agents-agora/install.sh")
 
     def test_miss(self):
         self.assertIsNone(

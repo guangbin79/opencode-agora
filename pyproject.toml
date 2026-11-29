@@ -25,14 +25,14 @@ py-modules = ["board_tui", "agora_mcp"]
 [tool.setuptools.packages.find]
 include = ["agorad*"]
 
-# 数据面显式清单（勿改 glob/排除语义）：新文件须同步评审把清单补上——防排除规则漂移静默漏装
+# 数据面显式清单（勿改 glob/排除语义）：新文件须同步评审把清单补上——防排除规则漂移静默漏装；share 键名 Req: F228 随包名更名（值清单不动）
 [tool.setuptools.data-files]
-"share/opencode-agora" = ["install.sh", "agora"]
-"share/opencode-agora/agora-plugin" = [
+"share/agents-agora" = ["install.sh", "agora"]
+"share/agents-agora/agora-plugin" = [
     "agora-plugin/index.ts",
     "agora-plugin/scope.ts",
 ]
-"share/opencode-agora/agora-plugin/core" = [
+"share/agents-agora/agora-plugin/core" = [
     "agora-plugin/core/audit.ts",
     "agora-plugin/core/cred.ts",
     "agora-plugin/core/danger.ts",
@@ -41,6 +41,6 @@ include = ["agorad*"]
     "agora-plugin/core/inject.ts",
     "agora-plugin/core/lift.ts",
 ]
-"share/opencode-agora/agora-plugin/tests" = ["agora-plugin/tests/httpstub.ts"]  # Req: F207 re-done：F194 新增件清单补录（派发方裁定随本单走，防 F176 同步锁弹回）
-"share/opencode-agora/skills/agora-dispatch" = ["skills/agora-dispatch/SKILL.md"]
-"share/opencode-agora/skills/agora-ops" = ["skills/agora-ops/SKILL.md"]
+"share/agents-agora/agora-plugin/tests" = ["agora-plugin/tests/httpstub.ts"]  # Req: F207 re-done：F194 新增件清单补录（派发方裁定随本单走，防 F176 同步锁弹回）
+"share/agents-agora/skills/agora-dispatch" = ["skills/agora-dispatch/SKILL.md"]
+"share/agents-agora/skills/agora-ops" = ["skills/agora-ops/SKILL.md"]
