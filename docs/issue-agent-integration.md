@@ -69,15 +69,15 @@ issue-agent 准备）。dispatch 按钉死支的本地 tip（`local_branch_sha`�
 携带过期 handoff commit 的确认一律拒绝且零状态改写。三 outcome 逐条：
 
 - **`delivered`**——外部权威确认已收：任务收口 `closed` 全链，env/凭据回收，
-  `reason` 入 `delivery.reason`。issue-agent 把 handoff commit 并进自己的工作流
+  `reason` 落 `merged` 事件 note（`external_delivered；reason=…`——delivery
+  投影无 reason 字段）。issue-agent 把 handoff commit 并进自己的工作流
   （合入 `issue/<iid>-fix` 远端、开 PR 等——agora 侧到此为止）。
 - **`non_ff`**——外部 tip 已前进：必携 40-hex `base`（外部 fetch 实际 tip）。
   确认点先做本地祖先预判（F110，换基重排旧路径已废除）：`base` 非 handoff
   祖先＝立即 `failed/diverged` 终局（不进门队列、不烧集成 verify）；已是祖先＝
   协议自相矛盾（推送本应 ff）拒收零改写；`base` 本地不可解析＝`external_base`
-  终局。真分叉的处置＝按新 tip 重派 env 或人工调和。合法换基则 attempt 轮转、
-  按新基重排重验，绿即换新 `awaiting_external` commit；`attempt≥3` 后第 4 次
-  确认即 `failed/retry_exhausted`。
+  终局。真分叉的处置＝按新 tip 重派 env 或人工调和——确认点无 attempt
+  轮转（`retry_exhausted` 是 managed 门内循环的口径，不属外部确认面）。
 - **`failed`**——外部侧判定失败：`error` 取 `reason`（空映射
   `external_delivery_failed`），转 blocked 失败桶语义（不 reopen 不自动重派，
   env 留现场）。
