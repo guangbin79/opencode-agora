@@ -383,7 +383,9 @@ class _V3Handler(BaseHTTPRequestHandler):
                 on_disk=lambda d: Path(d).is_dir(),
                 models=stack.models(),
                 verify_profiles=stack.verify_profiles or None,
-                home=stack.home)
+                home=stack.home,
+                view_lag=(stack.ledger_view.lag()  # Req: F215 陈旧度注入
+                          if stack.ledger_view is not None else None))
         if name == "repo_board":
             repo = (stack.peer.partition(sid) if role == "worker"
                     else params.get("repo"))

@@ -397,14 +397,17 @@ def _stale_candidates(tasks, now, base):
 
 
 def doctor(tasks, *, now_ms=None, env_activity=None, on_disk,
-           models=None, verify_hygiene=None, verify_profiles=None, home=""):
+           models=None, verify_hygiene=None, verify_profiles=None, home="",
+           view_lag=None):
     """domain.Tasks→v2 doctor_view 形（golden 顶层键；report.doctor_view
     口径镜像）。
 
     盘面/活性纯注入（适配层零 I/O）：env_activity(tid)→env 工作区最新 mtime
     秒（缺省 0.0＝v2 缺席口径）；on_disk(env_dir)→在盘谓词（评审环 R1：无
     缺省必注——装配/测试漏注即调用点 TypeError 快败，不作静默假值）。
-    models/verify_profiles 非 None 才注入条件键（F56/F126）。
+    models/verify_profiles/view_lag 非 None 才注入条件键（F56/F126/F215
+    ——view_lag＝LedgerView lag() 投影：checkpoint 距当前 ref 的 commit
+    数/秒数，sqlite 后端/无视图＝键缺席）。
     """
     now = time.time() if now_ms is None else epoch_seconds(now_ms)
     act = env_activity or (lambda tid: 0.0)
@@ -441,6 +444,8 @@ def doctor(tasks, *, now_ms=None, env_activity=None, on_disk,
             "path": str(Path(home) / ".agora" / "verify-profiles.json"),
             "profiles": [{"path": k, **verify_profiles[k]}
                          for k in sorted(verify_profiles)]}
+    if view_lag is not None:  # Req: F215——git 后端派生视图陈旧度条件键
+        out["view_lag"] = view_lag
     return out
 
 

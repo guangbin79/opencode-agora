@@ -146,7 +146,8 @@ class TestLayering(unittest.TestCase):
                                 "agorad.gatedelivery", "agorad.timersvc",
                                 "agorad.approvalsvc", "agorad.gitstore",
                                 "agorad.core", "agorad.mail",
-                                "agorad.verify_hygiene"])  # Req: F212 搬家新家入册
+                                "agorad.verify_hygiene",
+                                "agorad.ledger_view"])  # Req: F212 搬家新家入册；Req: F215 视图装配入册
 
     def test_v3_serverv3_layer(self):  # Req: F142——v3 传输层仅 contracts/adapter/domain＋application 服务（不 import storage/access——存储经 V3Stack 注入；board/doctor/消息形状经 adapter 翻译）；SQL 圈禁由 test_sql_confined_to_storage 自动覆盖
         assert_only("agorad/serverv3.py",
@@ -162,6 +163,10 @@ class TestLayering(unittest.TestCase):
     def test_v3_gitstore_layer(self):  # Req: F147——GitStore 仅 stdlib＋domain＋storage（错误基类复用 storage；SQL/sqlite 字样圈禁由 test_sql_confined_to_storage 自动覆盖）
         assert_only("agorad/gitstore.py",
                     may_import=["agorad.domain", "agorad.storage"])
+
+    def test_v3_ledger_view_layer(self):  # Req: F215——派生平铺视图仅 stdlib＋domain＋cutover（v2 消息件格式 message_document 与原子写 _atomic_write_bytes 单源复用；git 只读面经注入 GitStore——不 import gitstore，零 git 子进程）
+        assert_only("agorad/ledger_view.py",
+                    may_import=["agorad.domain", "agorad.cutover"])
 
     def test_v3_gitmigrate_layer(self):  # Req: F156——Git 迁移面仅 stdlib＋domain＋storage＋migrator＋gitstore（解析/映射复用 migrator，写入经 GitStore UoW，不 import access；SQL/git 子进程圈禁由 test_sql_confined_to_storage/test_git_subprocess_confined_to_gitstore 自动覆盖）
         assert_only("agorad/gitmigrate.py",
@@ -179,7 +184,8 @@ class TestLayering(unittest.TestCase):
             "contracts.py", "domain.py", "storage.py", "messaging.py",
             "tasksvc.py", "timersvc.py", "approvalsvc.py", "gateverify.py",
             "gatedelivery.py", "authsvc.py", "healthsvc.py", "migrator.py",
-            "cutover.py", "adapter.py", "compose.py", "serverv3.py"}
+            "cutover.py", "adapter.py", "compose.py", "serverv3.py",
+            "ledger_view.py"}  # Req: F215——视图属 v3 应用层（git 只经注入 store）
         for py in sorted((ROOT / "agorad").rglob("*.py")):
             text = py.read_text(encoding="utf-8")
             rel = str(py.relative_to(ROOT))

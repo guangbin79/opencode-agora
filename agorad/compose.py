@@ -54,6 +54,7 @@ from agorad.gatedelivery import GateDeliveryService
 from agorad.gateverify import DiskArtifactSink, SpawnTracker  # Req: F206 P0-1
 from agorad.gitstore import BACKEND as GIT_BACKEND, GitStore
 from agorad.healthsvc import HealthService
+from agorad.ledger_view import LedgerViewService  # Req: F215
 from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
 from agorad.messaging import MessagingService
 from agorad.storage import Storage
@@ -583,6 +584,12 @@ class V3Stack:
         self.storage = _select_storage(self.home, backend, injector)
         repo = SerialRepo(self.storage, self.write_lock)
         self.repo = repo
+        # Req: F215——派生平铺视图（git 后端恒挂）：journal 权威之上的 agent
+        # 可读 view/ 树；提交后回调钩＋增量写线程（记账永不等待视图）。
+        # sqlite 后端无 journal 面天然缺席＝后端选择即装配（非开关旋钮）
+        self.ledger_view = (LedgerViewService(self.storage, self.home,
+                                              clock=self.clock)
+                            if backend == GIT_BACKEND else None)
         if emailer is None and (pathlib.Path(self.home) / ".agora"
                                 / "email.json").is_file():
             # Req: F207 邮件三件生产装配：email.json 在案即接线（缺省 None
@@ -684,6 +691,12 @@ class V3Stack:
         except Exception as e:
             print(f"agorad-v3 approval sweep failed: {e}", file=sys.stderr,
                   flush=True)
+        if self.ledger_view is not None:
+            try:  # Req: F215——视图对账尽力而为（非权威面，失败留痕不拦启动）
+                self.ledger_view.start()
+            except Exception as e:
+                print(f"agorad-v3 ledger view start failed: {e}",
+                      file=sys.stderr, flush=True)
         for t in self.storage.tasks_all():
             if t.state == "done":
                 self.enqueue(t.id)  # 重启重排（v2 make_server 同款）
@@ -825,6 +838,8 @@ class V3Stack:
             return
         self._closed = True
         self._stop.set()
+        if self.ledger_view is not None:
+            self.ledger_view.close()  # Req: F215——摘钩停车先于库收口
         self._gate_q.put(None)
         if self._worker is not None:
             self._worker.join(timeout=5)

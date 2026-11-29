@@ -121,7 +121,8 @@
  "doctor": {
   "base_keys": ["age_rank", "env", "last_seen_rank", "stale_candidates", "verify_hygiene_findings"],
   "models_keys": ["models", "models_note"],
-  "verify_profiles_key": "verify_profiles"
+  "verify_profiles_key": "verify_profiles",
+  "view_lag_key": "view_lag"
  },
  "f125": {
   "ref_len": 240,

@@ -388,6 +388,11 @@ class GitStore:
         self._snap = _empty_state()  # 已提交基线（单次赋值原子切换）
         self._hwm = {}               # 标识符高水位（message/event/tx）——弃单不复用
         self._vhwm = {}              # (kind, id) -> 已分配最高版本
+        # Req: F215——提交后回调钩位（派生视图面）：UoW 提交成功后以
+        # (commit sha, 本笔 changed objects 的 (path, blob) 清单) 调用；
+        # 回调失败零影响主事务（记账不回头）。语义钩位非 git 钩子——
+        # 执行面守卫/谓词白名单零改动
+        self.on_commit = None
         self._init_or_refuse()
         self._replay()
 
@@ -860,6 +865,13 @@ class GitStore:
             self._fire("memory-publish", "before", tx=tx_seq)
             self._publish(ov, tx_seq, new, tx)
             self._fire("memory-publish", "after", tx=tx_seq)
+            if self.on_commit is not None:  # Req: F215——提交成功点引出
+                try:  # 回调失败零影响主事务（不回头不重放）
+                    self.on_commit(
+                        new, [(p, b) for p, b in files
+                              if not p.startswith("tx/")])
+                except Exception:
+                    pass
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(index)
@@ -1397,6 +1409,51 @@ class GitStore:
                 f"{self._journal}: 账本有历史而 {JOURNAL_REF} 未解析"
                 "——checkpoint 拒绝静默放行（fail-closed）")
         return None
+
+    # ---- 只读派生面（Req: F215——LedgerView 对账/差量重放/view_lag 源；
+    # 谓词白名单零新增：ls-tree/cat-file 既有圈禁内）----
+
+    def tree_paths(self, commitish=None):
+        """ls-tree -r 递归投影 path→blob sha；commitish 缺省＝当前 head
+        （空历史＝空 dict）；不可解析（非 commit/不在历史）raise
+        StorageError——调用方按 checkpoint 损坏处置。"""
+        if commitish is None:
+            commitish = self._snap["head"]
+            if commitish is None:
+                return {}
+        rc, out, err = self._git(("ls-tree", "-r", "-z", commitish),
+                                 check=False)
+        if rc != 0:
+            raise StorageError(
+                f"git ls-tree rc={rc}: "
+                f"{err.decode('utf-8', 'replace').strip()}")
+        entries = {}
+        for chunk in out.split(b"\x00"):
+            if not chunk:
+                continue
+            meta, _, path = chunk.partition(b"\t")
+            entries[path.decode("utf-8", "surrogateescape")] = (
+                meta.split()[2].decode())
+        return entries
+
+    def blob_bytes(self, sha) -> bytes:
+        """cat-file blob（Req: F215——view 差量重放取 canonical 对象字节）。"""
+        return self._git(("cat-file", "blob", sha))[1]
+
+    def commit_tx_stamp(self, sha):
+        """commit → (tx 序号, committer 秒)（Req: F215 view_lag 只读面：
+        commit 消息携带 tx 序号——序号差＝落后 commit 数）；缺席/非
+        commit/不可解析＝None（诊断面判读，不 fail-closed）。"""
+        rc, out, _ = self._git(("cat-file", "commit", sha), check=False)
+        if rc != 0:
+            return None
+        text = out.decode("utf-8", "replace")
+        tx = re.search(r"^agora tx (\d+) ops=\d+$", text, re.MULTILINE)
+        stamp = re.search(r"^committer [^<>]* <[^<>]*> (\d{10}) [+-]\d{4}$",
+                          text, re.MULTILINE)
+        if not tx or not stamp:
+            return None
+        return int(tx.group(1)), int(stamp.group(1))
 
     # ---- canonical journal bundle（Req: F157——离线备份打包/校验面）----
 
