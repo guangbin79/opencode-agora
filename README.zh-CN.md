@@ -135,6 +135,8 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 - **交付终局观测（F110）。** external handoff 落账 `handoff_at`：驻留 `awaiting_external` 超龄（缺省 30min）经 health 升级派发方（通知通道＋可选邮件，退避重复拍）；managed delivered 落账 `delivered_at`：merged 通知在 `ahead>0` 时附「origin 未同步，请自推」，且超龄（缺省 1h）未出版经 health 再次提醒——merged≠已推送 origin，自推由派发方负责。补丁等价两层判定（F121）：交付 commit 完整 patch-id 命中 origin 窗口即视为已出版，未命中退 hunk 级——交付补丁全部 hunk 均在场（可拆散于窗口多个 commit 出版）亦视为已出版；hunk 集只取窗口内提交、须全覆盖、文件路径入哈希（无关文件同内容不互配）。
 - **多实例安全。** 多个 agora 实例可操作同一仓：各实例属主自己的任务 worktree（实例成分命名；清理按精确路径注销、绝不摘他实例在册 worktree），仓级交付锁串行化最终推进，并发交付产出线性 first-parent 历史。端到端证明：`python3 tests/e2e/multi_instance_delivery.py`（两个真实服务实例、九场景）。**禁止新旧（F96 前后）agora 实例混写同一仓**——同仓全部写者必须升级到锁/实例协议。
 
+外部派发方管理的仓（issue-agent／适配器协议：只落 `issue/<iid>-fix`、禁动 `master`）仍用 agora 的对接配方：见 [docs/issue-agent-integration.md](docs/issue-agent-integration.md)。
+
 部署注意：插件与服务载荷是拷贝不是引用——升级 agora 仓后必须重跑 `./install.sh` **并重启服务**，否则运行中的 daemon 仍是旧交付代码。
 
 ## 核心能力
