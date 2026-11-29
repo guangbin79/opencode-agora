@@ -9,12 +9,16 @@ tools/call 路由 `POST /v3/<name>`（服务端收旧名，壳零翻译；`sleep
 休眠不走 HTTP）；arguments 内 `_token` 剥除→X-Agora-Token 头。服务地址：
 env AGORAD_URL 优先，缺省读 `$AGORA_HOME/.agora/service.json` 的 port
 （lift 惰性拉起后每调用重读）。
+Req: F230——冷启动竞态容错：v3 tools 面首败（连接拒/未发现）＝daemon 未
+就绪，自 lift agorad 恰一次（flock 单实例保与插件 lift 并发无害）＋3 次
+退避重试（每试重读 service.json——lift 换口自愈），耗尽才报 -32000。
 错误映射（负数区，message 服务原文）：400→-32602、401→-32001、403→-32003、
 404→-32004、409→-32009、500→-32603；未知工具/缺牌壳内直错；服务不可达→
 -32000（默认拒，安全方向）。
 """
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -35,14 +39,18 @@ def _err(rid, code, message):
             "error": {"code": code, "message": message}}
 
 
+def _home():
+    """AGORA_HOME 优先，缺省 ~/.agents-agora-plaza（发现/指针/lift 共源）。"""
+    return os.environ.get("AGORA_HOME") or str(Path.home() / ".agents-agora-plaza")
+
+
 def resolve_service():
     """服务地址：AGORAD_URL 优先；缺省读 $AGORA_HOME/.agora/service.json
     的 port（lift 惰性拉起后每调用重读）。"""
     url = os.environ.get("AGORAD_URL")
     if url:
         return url.rstrip("/")
-    home = os.environ.get("AGORA_HOME") or str(Path.home() / ".agents-agora-plaza")
-    path = Path(home) / ".agora" / "service.json"
+    path = Path(_home()) / ".agora" / "service.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         port = data.get("port")
@@ -54,21 +62,87 @@ def resolve_service():
 
 
 _V3_TOOLS = None
+_TOOLS_RETRY_BACKOFF = (0.5, 1.0, 2.0)  # Req: F230 冷启动退避重试（backoff retry 覆盖 lift 就绪窗口）
+_LIFTED = False  # Req: F230——本壳进程至多自 lift 一次（lift.ts ensureOnce memo 同款）
 
 
-def _v3_tools(url):
+def _agorad_script():
+    """agorad 脚本解析序（lift.ts resolveScript 同款）：AGORAD_SCRIPT env
+    逐字生效——/dev/null＝worker 隔离面毒丸防拉契约（F182，dsh/pi 容器
+    传此值防误拉真 agorad；is_file 过滤会击穿它回退真脚本）；其后候选
+    （$AGORA_HOME/.agora/agorad/main.py install 载荷位 → 同仓 dev 布局）
+    须在盘才算。"""
+    script = os.environ.get("AGORAD_SCRIPT")
+    if script:
+        return script
+    for cand in (Path(_home()) / ".agora" / "agorad" / "main.py",
+                 Path(__file__).resolve().parent / "agorad" / "main.py"):
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _maybe_lift():
+    """Req: F230 冷启动自 lift：daemon 不在跑（tools 面首败信号）时 detached
+    拉起 agorad 一次。flock 单实例（agorad.lock）保与插件 lift 并发在飞只
+    活一个；AGORAD_URL 显式定位面（测试/远程）不越权代拉；OC 发现由
+    agorad 自解析（main.env_config），壳零复制。"""
+    global _LIFTED
+    if _LIFTED or os.environ.get("AGORAD_URL"):
+        return
+    _LIFTED = True
+    script = _agorad_script()
+    if script is None:
+        print("[agora_mcp] self-lift: agorad 脚本未发现（载荷位/dev 布局均缺）",
+              file=sys.stderr)
+        return
+    try:
+        subprocess.Popen(  # 故意不 wait（短命子进程成 zombie 持至壳退——每壳恰一、零 fd，评审 B 册 suggestion 接受面）
+            ["python3", script], start_new_session=True,  # 脱会话（lift.ts detached 同款）
+            env={**os.environ, "AGORA_HOME": _home()},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+    except OSError as e:
+        # 诊断留痕（模块约定「stderr 留诊断」）：最终 -32000 只含连接层因，
+        # lift 失败因不经此即丢失
+        print(f"[agora_mcp] self-lift 失败: {e}", file=sys.stderr)
+
+
+def _fetch_v3_tools(url):
+    """单次 GET /v3/tools：应答形状异常 raise ValueError。"""
+    with urllib.request.urlopen(f"{url}/v3/tools", timeout=30) as r:
+        data = json.loads(r.read() or b"{}")
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), list):
+        raise ValueError(f"/v3/tools 应答形状异常: {str(data)[:80]}")
+    return [t for t in data["tools"] if isinstance(t, dict)]
+
+
+def _v3_tools():
     """v3 模式 tools/list：服务端 contracts 单源生成面（惰性缓存一次）；
     应答形状异常 raise ValueError（调用方守卫 OSError|ValueError→rid 内
-    -32000，不落 serve 兜底的 id:null 应答）。"""
+    -32000，不落 serve 兜底的 id:null 应答）。
+    Req: F230 冷启动竞态：opencode 会话先于 daemon lift 就绪——首败（连接
+    拒/发现失）自 lift 一次＋退避重试（每试重解析 service.json，lift 换口
+    自愈），重试期间不抛错不退出（stdio 挂起等就绪属正常冷启动语义），
+    耗尽才抛最后错误；HTTPError/ValueError＝服务已应答，非竞态不重试。"""
     global _V3_TOOLS
-    if _V3_TOOLS is None:
-        with urllib.request.urlopen(f"{url}/v3/tools", timeout=30) as r:
-            data = json.loads(r.read() or b"{}")
-        if not isinstance(data, dict) or not isinstance(
-                data.get("tools"), list):
-            raise ValueError(f"/v3/tools 应答形状异常: {str(data)[:80]}")
-        _V3_TOOLS = [t for t in data["tools"] if isinstance(t, dict)]
-    return _V3_TOOLS
+    if _V3_TOOLS is not None:
+        return _V3_TOOLS
+    last = None
+    for i, backoff in enumerate((0.0,) + _TOOLS_RETRY_BACKOFF):
+        time.sleep(backoff)  # 首轮 0：零重试路径（立即成功）零新增延迟
+        try:
+            tools = _fetch_v3_tools(resolve_service())  # 每试重读（半写/换口自愈）
+        except (urllib.error.HTTPError, ValueError):
+            raise  # 服务已应答（4xx/5xx/坏形状）：非冷启动竞态
+        except OSError as e:
+            last = e
+            if i == 0:
+                _maybe_lift()
+            continue
+        _V3_TOOLS = tools
+        return _V3_TOOLS
+    raise last
 
 
 def http_call(name, arguments, url=None):
@@ -110,8 +184,7 @@ def handle(msg):
             "serverInfo": {"name": "agora", "version": _VERSION}}}
     if method == "tools/list":
         try:
-            url = resolve_service()
-            tools = _v3_tools(url)
+            tools = _v3_tools()  # 冷启动容错（Req: F230）：内含自 lift＋退避重试
         except (OSError, ValueError) as e:  # 不可达/形状异常（rid 内报因）
             return _err(rid, -32000, f"服务不可达（v3 tools）: {e}")
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}
@@ -136,8 +209,9 @@ def _tools_call(rid, params):
     if not isinstance(args, dict) or not args.get("_token"):
         return _err(rid, -32001, "缺 _token（插件未附牌）——本次调用未送达 agorad（非服务拒），稍候重试即自愈")
     try:
-        url = resolve_service()
-        if name not in {t.get("name") for t in _v3_tools(url)}:
+        tools = _v3_tools()  # 冷启动容错同 tools/list（Req: F230）
+        url = resolve_service()  # 名集校验用缓存面、调用用本次读（异读无害：contracts 服务端单源）
+        if name not in {t.get("name") for t in tools}:
             return _err(rid, -32602, f"未知工具: {name}")  # 服务端名集壳内直错（不烧服务 404）
         status, body = http_call(name, args, url)
     except OSError as e:  # 连接拒/发现失败：lift 线索报因
@@ -180,7 +254,7 @@ def write_pointer():
     """启动桥（gt-32c051）：解析出的 AGORA_HOME 落 ~/.agora-home 指针（单行覆盖）——
     MCP 壳是配置 env 的唯一必有进程，写指针供插件/agorad/board 无 env 时统一发现。
     桥面失败（HOME 只读等）不阻壳启动。"""
-    home = os.environ.get("AGORA_HOME") or str(Path.home() / ".agents-agora-plaza")
+    home = _home()
     target = Path.home() / ".agora-home"
     tmp = target.with_name(target.name + ".tmp")
     try:

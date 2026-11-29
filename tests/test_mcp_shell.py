@@ -13,7 +13,9 @@ import shutil
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 import agora_mcp
 from agorad import compose, contracts, serverv3
@@ -246,6 +248,155 @@ class V3StackShellTest(unittest.TestCase):
         self.assertIn("result", r)
         tid = self.result_of(r)["task"]
         self.assertEqual(self.row(tid).dispatcher_sid, "ses-mcp")
+
+
+class ColdStartRaceTest(unittest.TestCase):
+    """Req: F230 冷启动竞态锚：opencode 会话先于 daemon lift 就绪——
+    tools/list 首败（连接拒/未发现）自 lift 恰一次＋退避重试（每试重读
+    service.json）；零重试路径（立即成功）零行为变化；耗尽后仍如实报因。
+    mock 面：urlopen（连接拒序列——真 agorad 不进测试面）＋Popen（防真实
+    拉起，兼锚 lift 调用形状）。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self._saved = {k: os.environ.get(k) for k in
+                       ("AGORAD_URL", "AGORA_HOME", "AGORAD_SCRIPT")}
+        os.environ.pop("AGORAD_URL", None)  # 发现模式（AGORAD_URL 显式面不代拉）
+        os.environ["AGORA_HOME"] = str(self.tmp)
+        ag = self.tmp / ".agora"
+        ag.mkdir()
+        (ag / "service.json").write_text(json.dumps({"port": 1}),
+                                         encoding="utf-8")  # 死口＝daemon 未就绪
+        self.script = ag / "main.py"
+        self.script.touch()
+        os.environ["AGORAD_SCRIPT"] = str(self.script)
+
+        def _restore_env():
+            for k, v in self._saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.addCleanup(_restore_env)
+        self._tools = agora_mcp._V3_TOOLS
+        self.addCleanup(setattr, agora_mcp, "_V3_TOOLS", self._tools)
+        agora_mcp._V3_TOOLS = None
+        for name, val in (("_TOOLS_RETRY_BACKOFF", (0, 0, 0)),
+                          ("_LIFTED", False)):
+            patcher = mock.patch.object(agora_mcp, name, val, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        up = mock.patch("urllib.request.urlopen")
+        self.urlopen = up.start()
+        self.addCleanup(up.stop)
+        pp = mock.patch("subprocess.Popen")
+        self.popen = pp.start()
+        self.addCleanup(pp.stop)
+
+    @staticmethod
+    def _refused():
+        return urllib.error.URLError(
+            ConnectionRefusedError(111, "Connection refused"))
+
+    @staticmethod
+    def _tools_resp():
+        m = mock.MagicMock()
+        m.read.return_value = b'{"tools": [{"name": "board"}]}'
+        m.__enter__.return_value = m
+        return m
+
+    def _list(self, rid=7):
+        return agora_mcp.handle({"jsonrpc": "2.0", "id": rid,
+                                 "method": "tools/list"})
+
+    def test_coldstart_retry_lift_and_recover(self):  # Req: F230
+        self.urlopen.side_effect = [self._refused(), self._refused(),
+                                    self._tools_resp()]
+        resp = self._list()
+        self.assertEqual(resp["result"]["tools"], [{"name": "board"}])
+        self.assertEqual(self.urlopen.call_count, 3)  # 首试＋两次重试
+        self.assertEqual(self.popen.call_count, 1)  # 首败恰一次自 lift
+        args, kwargs = self.popen.call_args
+        self.assertEqual(args[0], ["python3", str(self.script)])
+        self.assertTrue(kwargs.get("start_new_session"))  # detached 语义
+        self.assertEqual(kwargs["env"]["AGORA_HOME"], str(self.tmp))
+
+    def test_immediate_success_zero_retry_unchanged(self):  # Req: F230
+        self.urlopen.side_effect = [self._tools_resp()]
+        resp = self._list()
+        self.assertEqual(resp["result"]["tools"], [{"name": "board"}])
+        self.assertEqual(self.urlopen.call_count, 1)
+        self.popen.assert_not_called()
+        self._list(rid=8)
+        self.assertEqual(self.urlopen.call_count, 1)  # 惰性缓存不重拉
+
+    def test_retry_exhausted_reports_honest_error(self):  # Req: F230
+        self.urlopen.side_effect = self._refused()
+        resp = self._list()
+        self.assertEqual(resp["error"]["code"], -32000)
+        self.assertIn("服务不可达（v3 tools）", resp["error"]["message"])
+        self.assertIn("Connection refused", resp["error"]["message"])
+        self.assertEqual(self.urlopen.call_count, 4)  # 首试＋3 次退避重试
+        self.assertEqual(self.popen.call_count, 1)  # lift 恰一次（不随重试翻倍）
+
+    def test_answered_service_no_retry_no_lift(self):  # Req: F230（裁定④锚）
+        # 服务已应答（HTTPError/应答形状异常）＝非冷启动竞态：不重试不 lift 直报
+        self.urlopen.side_effect = urllib.error.HTTPError(
+            "http://127.0.0.1:1/v3/tools", 500, "Internal Server Error",
+            {}, None)
+        resp = self._list()
+        self.assertEqual(resp["error"]["code"], -32000)
+        self.assertEqual(self.urlopen.call_count, 1)  # 零重试
+        self.popen.assert_not_called()
+        agora_mcp._V3_TOOLS = None  # 第二分支：应答形状异常（ValueError）
+        bad = mock.MagicMock()
+        bad.read.return_value = b'{"tools": 42}'
+        bad.__enter__.return_value = bad
+        self.urlopen.side_effect = [bad]
+        resp = self._list()
+        self.assertEqual(resp["error"]["code"], -32000)
+        self.assertEqual(self.urlopen.call_count, 2)  # 仍零重试（1+1 两分支）
+        self.popen.assert_not_called()
+
+    def test_agorad_url_face_no_self_lift(self):  # Req: F230（裁定①锚）
+        # AGORAD_URL 显式定位面（测试/远程）不越权代拉——壳不 spawn
+        os.environ["AGORAD_URL"] = "http://127.0.0.1:1"
+        self.urlopen.side_effect = self._refused()
+        resp = self._list()
+        self.assertEqual(resp["error"]["code"], -32000)
+        self.assertEqual(self.urlopen.call_count, 4)  # 重试仍在（F1 接受面钉死）
+        self.popen.assert_not_called()  # 但永不自 lift
+
+    def test_missing_service_json_lifts_then_reports(self):  # Req: F230
+        (self.tmp / ".agora" / "service.json").unlink()  # 真冷装机：未发现面
+        resp = self._list()
+        self.assertEqual(resp["error"]["code"], -32000)
+        self.assertIn("agorad 未发现", resp["error"]["message"])
+        self.assertEqual(self.popen.call_count, 1)
+        self.urlopen.assert_not_called()
+
+
+    def test_poison_pill_script_env_verbatim(self):  # Req: F230（F182 毒丸防拉契约）
+        # AGORAD_SCRIPT=/dev/null＝worker 隔离面防拉真 agorad 毒丸：env 值须
+        # 逐字生效（is_file 过滤会击穿它回退仓内真脚本——dsh/pi worker 面）
+        os.environ["AGORAD_SCRIPT"] = "/dev/null"
+        self.urlopen.side_effect = self._refused()
+        resp = self._list()
+        self.assertEqual(resp["error"]["code"], -32000)  # 拉不起→耗尽如实报
+        args, _ = self.popen.call_args
+        self.assertEqual(args[0], ["python3", "/dev/null"])  # 逐字，不回退
+
+    def test_lift_spawn_failure_stderr_trace(self):  # Req: F230（诊断留痕）
+        # lift 拉起失败（python3 缺席等）须 stderr 留因——连接错报因不含它
+        self.popen.side_effect = FileNotFoundError("python3 不在")
+        self.urlopen.side_effect = self._refused()
+        with mock.patch("sys.stderr") as err:
+            resp = self._list()
+        self.assertEqual(resp["error"]["code"], -32000)
+        self.assertTrue(
+            any("self-lift" in str(c.args[0])
+                for c in err.write.call_args_list))
 
 
 if __name__ == "__main__":
