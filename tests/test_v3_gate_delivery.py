@@ -35,7 +35,7 @@ from agorad.gatedelivery import (GateDeliveryService, _append_roster,
                                  _auto_ignore_patterns, dirty_face_detail,
                                  dirty_face_warning)
 from agorad.messaging import MessagingService
-from agorad.storage import SCHEMA_VERSION, Storage
+from agorad.gitstore import GitStore
 from agorad.tasksvc import TaskService
 from tests import v3_harness as harness
 
@@ -94,7 +94,7 @@ class GitxDeliveryStub:
         self._gate_head = None
 
     def _ok(self):
-        if self.storage is not None and self.storage._depth:
+        if self.storage is not None and self.storage._ov is not None:
             raise AssertionError("gitx 调用点身处 UoW 写事务内（§4 禁子进程）")
 
     def _rec(self, name, *a):
@@ -216,7 +216,7 @@ class RunnerStub:
 
     def __call__(self, env_dir, cmd, *, timeout=None, ceiling=None,
                  on_soft=None):
-        if self.storage is not None and self.storage._depth:
+        if self.storage is not None and self.storage._ov is not None:
             raise AssertionError("runner 调用点身处 UoW 写事务内（§4 禁子进程）")
         self.calls.append({"env": env_dir, "cmd": cmd, "timeout": timeout,
                            "ceiling": ceiling})
@@ -267,8 +267,8 @@ class _Base(unittest.TestCase):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
         self.injector = (harness.FaultInjector()
-                         .register("uow").register("dispatch"))
-        self.storage = Storage(self.home.state / "agora.db",
+                         .register("uow").register("dispatch").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish"))
+        self.storage = GitStore(self.home.state,
                                injector=self.injector)
         self.addCleanup(self.storage.close)
         self.clock = FakeClock()
@@ -1173,7 +1173,7 @@ class TestCrashRecovery(_Base):  # 断言11
         self.gitx.rebase_script = ["conflict"]
         # 武装点＝rebase 冲突返回处：终局序列（审计＋投影＋迁移）任一 UoW
         # 崩溃都须零半态——同点重放完整收敛
-        self.gitx.on_rebase = lambda: self.injector.arm("uow", "after")
+        self.gitx.on_rebase = lambda: self.injector.arm("update-ref", "before")
         # 双跳崩溃：终局 UoW 回滚后，except 面补 reopened 的 UoW 同点再崩
         # ——FaultInjected 逃出门体，交付投影零半态（pending 原样）
         with self.assertRaises(harness.FaultInjected):
@@ -1182,7 +1182,7 @@ class TestCrashRecovery(_Base):  # 断言11
         self.assertEqual((t.state, t.delivery.status), ("done", "pending"))
         self.assertNotIn("delivery_failed", self.events(tid))
         self.assertNotIn("rebase_conflict_same_base", self.events(tid))
-        self.injector.disarm("uow")
+        self.injector.disarm("update-ref")
         self.gitx.on_rebase = None
         self.runner.script = [(0, ""), (0, "int")]  # 探针缓存命中
         self.gitx.rebase_script = ["conflict"]  # 重演同冲突
@@ -1299,43 +1299,6 @@ class TestConflictFilesRoundtrip(_Base):  # 断言10：投影残值持久化
                             attempt=1, conflict_files=["a.py", "b.py"]))
         d = self.storage.get_task(tid).delivery
         self.assertEqual(d.conflict_files, ["a.py", "b.py"])
-
-
-class TestSchemaUpgrade(unittest.TestCase):  # 评审环 R1 B1：v3→v4 补列迁移
-    def test_old_v3_db_upgrades_in_place(self):
-        import sqlite3
-        import tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as d:
-            db = Path(d) / "agora.db"
-            raw = sqlite3.connect(db)  # 旧 v3 库形状：task_delivery 无新列
-            raw.execute(
-                "CREATE TABLE task_delivery(task_id TEXT PRIMARY KEY,"
-                " mode TEXT, status TEXT, commit_sha TEXT, base TEXT,"
-                " target_branch TEXT, attempt INTEGER, local_status TEXT,"
-                " error TEXT)")
-            raw.execute("PRAGMA user_version=3")
-            raw.commit()
-            raw.close()
-            from agorad.storage import Storage
-            st = Storage(db)  # 迁移：ALTER 补列＋版本推进
-            self.addCleanup(st.close)
-            cols = {r[1] for r in st.open_reader().execute(
-                "PRAGMA table_info(task_delivery)")}
-            self.assertIn("conflict_files_json", cols)
-            self.assertIn("delivered_at_ms", cols)  # Req: F144 v5 迁移
-            self.assertIn("origin_ahead", cols)  # Req: F110/F171 v9 迁移
-            self.assertEqual(st.open_reader().execute(
-                "PRAGMA user_version").fetchone()[0],
-                SCHEMA_VERSION)  # v6/v7/v8/v9 逐代推进
-            with st.uow():
-                st.upsert_task(domain.Task(
-                    id="ag-u1", state="done",
-                    delivery=DeliveryState(mode="managed",
-                                           target_branch="b",
-                                           conflict_files=["x.py"])))
-            self.assertEqual(
-                st.get_task("ag-u1").delivery.conflict_files, ["x.py"])
 
 
 class TestAccessStatusRecords(unittest.TestCase):  # 评审环 R1 C1：取数面真件

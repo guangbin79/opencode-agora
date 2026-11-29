@@ -132,13 +132,13 @@ chk "收尾输出携名册提示（路径 env 展开非字面量，Req: F12）" 
 chk "root.token 在位非空 (Req: F1)" [ -s "$A1/.agora/root.token" ]
 chk "root.token 0600 (Req: F1)"     [ "$(stat -c %a "$A1/.agora/root.token")" = 600 ]
 chk "AGORA_OC_URL 占位 env (Req: F1)" grep -q "AGORA_OC_URL" "$A1/.agora/env"
-chk "install 稳定日志在位含 ready 行（不随 install 清理，gt-e38e41）" grep -q "^agorad ready" "$A1/.agora/install-agorad.log"
+chk "install 稳定日志在位含 ready 行（不随 install 清理，gt-e38e41）" grep -q "^agorad-v3 ready" "$A1/.agora/install-agorad.log"
 chk "信号死因留痕（冒烟毕 kill 记入稳定日志，gt-e38e41）" grep -q "agorad exit signal=SIGTERM" "$A1/.agora/install-agorad.log"
 chk "install 稳定日志 0600（gt-e38e41）" [ "$(stat -c %a "$A1/.agora/install-agorad.log")" = 600 ]
 chk "日志不留 root 牌行（取牌即抹，gt-e38e41）" bash -c '! grep -q "^AGORA_ROOT_TOKEN: " "$1/.agora/install-agorad.log"' _ "$A1"
 chk "agorad 载荷随装（lift 独立安装解析位，Req: F4）" [ -f "$A1/.agora/agorad/main.py" ]
 chk "载荷含子包（漏包＝ModuleNotFoundError，Req: F4）" bash -c '
-for f in access/oc.py access/store.py core/app.py core/task.py transport/httpd.py; do
+for f in access/oc.py access/gitx.py gitstore.py compose.py serverv3.py; do
   [ -f "$1/.agora/agorad/$f" ] || exit 1
 done
 [[ -z "$(find "$1/.agora/agorad" -name "__pycache__")" ]]' _ "$A1"
@@ -202,6 +202,15 @@ chk "二装 skills 逐字节不变 (Req: F12)" diff -r "$FIX/skills-run1" "$H2/.
 chk "二装名册用户自录行不被覆盖 (Req: F12)" grep -qxF "$FIX/some/repo" "$A2/.agora/inactive-repos"
 chk "二装 agorad.env 用户旋钮不被覆盖 (ag-fc67bc)" grep -qxF "AGORA_VERIFY_TIMEOUT=9999" "$A2/.agora/agorad.env"
 chk "二装存量 agorad.env 收权 0600（升级路径，评审环 R2）" [ "$(stat -c %a "$A2/.agora/agorad.env")" = 600 ]
+
+# ---------- 场景 2b：root 牌不可得＝fail-loud（Req: F218 壳不再补牌）----------
+newfix
+H2B="$FIX/home"; A2B="$FIX/plaza"; mkdir -p "$H2B"
+run_install "$H2B" "$A2B" >/dev/null 2>&1 || bad "场景 2b 基线首装退出 0 (Req: F1)"
+rm -f "$A2B/.agora/root.token"  # DB 已录 root 牌：daemon 水合 fail-closed 拒起
+if run_install "$H2B" "$A2B" >/dev/null 2>&1; then
+  bad "无 root 牌可接管时 install 应 fail-loud 非零（壳禁纯文本补牌——Req: F218）"
+fi
 
 # ---------- 场景 3：缺依赖退出码＋提示＋早退 ----------
 newfix

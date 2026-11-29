@@ -40,7 +40,7 @@ from agorad.gateverify import (DiskArtifactSink, DoneReject,
                                GateVerifyService, SpawnTracker, classify_failure,
                                cmd_dead, with_shell_exports)
 from agorad.messaging import MessagingService
-from agorad.storage import Storage
+from agorad.gitstore import GitStore
 from agorad.tasksvc import TaskService
 from tests import v3_harness as harness
 
@@ -123,7 +123,7 @@ class RunnerStub:
 
     def __call__(self, env_dir, cmd, *, timeout=None, ceiling=None,
                  on_soft=None):
-        if self.storage is not None and self.storage._depth:
+        if self.storage is not None and self.storage._ov is not None:
             raise AssertionError("runner 调用点身处 UoW 写事务内（§4 禁子进程）")
         if self.before is not None:
             self.before(self)
@@ -178,8 +178,8 @@ class _Base(unittest.TestCase):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
         self.injector = (harness.FaultInjector()
-                         .register("uow").register("dispatch"))
-        self.storage = Storage(self.home.state / "agora.db",
+                         .register("uow").register("dispatch").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish"))
+        self.storage = GitStore(self.home.state,
                                injector=self.injector)
         self.addCleanup(self.storage.close)
         self.clock = FakeClock()
@@ -740,7 +740,7 @@ class TestAuditUow(_Base):  # 断言8
     def test_transition_audit_message_same_uow_zero_half_state(self):
         tid = self.seed("ag-m2")
         self.runner.script = [(1, ""), (1, "FAIL")]
-        self.injector.arm("uow", "after")  # 写完、COMMIT 前
+        self.injector.arm("update-ref", "before")  # 写完、COMMIT 前
         with self.assertRaises(harness.FaultInjected):
             self.gate.run(tid)
         t = self.storage.get_task(tid)
@@ -748,7 +748,7 @@ class TestAuditUow(_Base):  # 断言8
         self.assertNotIn("verify_failed", self.events(tid))
         self.assertEqual([m for m in self.messages(WORKER)
                           if m.kind == "process"], [])
-        self.injector.disarm("uow")
+        self.injector.disarm("update-ref")
         self.assertEqual(self.gate.run(tid), "verify_failed")  # 重放完整成功
         self.assertEqual(self.storage.get_task(tid).fail_streak, 1)
 
@@ -1244,7 +1244,7 @@ class TestLaneResources(_Base):  # Req: F206 F116 门级真闸（v2 GateResource
         box, th = self._run_async(tid)
         th.join(10)
         self.assertIsNotNone(self.gate.lane_projection(tid))  # 内存投影在
-        reopened = Storage(self.home.state / "agora.db")
+        reopened = GitStore(self.home.state)
         try:
             fresh = reopened.get_task(tid)
             self.assertIsNone(
@@ -1318,7 +1318,7 @@ class TestGitPhaseOverrun(unittest.TestCase):  # R1 blocker 回归（v2 平移�
     def setUp(self):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
-        self.storage = Storage(self.home.state / "agora.db")
+        self.storage = GitStore(self.home.state)
         self.addCleanup(self.storage.close)
         self.clock = FakeClock()
         self.gitx = GitxGateStub()

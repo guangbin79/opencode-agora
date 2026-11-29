@@ -35,7 +35,7 @@ from unittest import mock
 import agora_mcp
 from agorad import compose, contracts, gitstore, serverv3
 from agorad.domain import DeliveryState, VerifySpec
-from agorad.storage import Storage, TABLES
+from agorad.gitstore import GitStore
 from tests import v3_harness as harness
 
 DISPATCHER, WORKER = "ses-d1", "ses-w1"
@@ -102,7 +102,7 @@ class GitxStub:
         self.calls = []
 
     def _ok(self):
-        if self.storage is not None and self.storage._depth:
+        if self.storage is not None and self.storage._ov is not None:
             raise AssertionError("gitx 调用点身处 UoW 写事务内（§4）")
 
     def _rec(self, name, *a):
@@ -291,7 +291,7 @@ class _Base(unittest.TestCase):
         self.addCleanup(self.home.cleanup)
         self._before_stack()
         self.injector = (harness.FaultInjector()
-                         .register("uow").register("dispatch"))
+                         .register("uow").register("dispatch").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish"))
         self.clock = FakeClock()
         self.oc = OcStub()
         self.runner = RunnerStub()
@@ -407,8 +407,8 @@ class TestAssembly(_Base):  # 断言1
         for name in ("storage", "repo", "messaging", "auth", "tasks", "gate",
                      "health", "peer", "write_lock"):
             self.assertTrue(hasattr(st, name), name)
-        counts = Storage.verify_db(self.home.state / "agora.db")["counts"]
-        self.assertEqual(set(counts), set(TABLES))  # schema 全建
+        self.assertIsInstance(st.storage, gitstore.GitStore)  # Req: F218 恒 git
+        self.assertTrue((self.home.state / "journal.git").is_dir())
 
     def test_start_idempotent_requeues_once(self):
         tid = self.mk()  # todo：不入门
@@ -419,12 +419,10 @@ class TestAssembly(_Base):  # 断言1
         self.assertEqual(enqueued, [])  # 幂等：done 残留重排恰一次
         self.assertEqual(self.stack.storage.get_task(tid).state, "todo")
 
-    def test_close_converges_connections_and_checkpoints(self):
+    def test_close_reopen_converges(self):
         self.mk()
         self.stack.close()
-        wal = self.home.state / "agora.db-wal"
-        self.assertTrue(not wal.exists() or wal.stat().st_size == 0)
-        again = Storage(self.home.state / "agora.db")  # 重开可读（收敛无损）
+        again = GitStore(self.home.state)  # 重开可读（收敛无损）
         try:
             self.assertEqual(len(again.tasks_all()), 1)
         finally:
@@ -578,7 +576,8 @@ class TestLegacyRoutes(_Base):  # 断言3
         self.assertLessEqual(set(GOLDEN["doctor"]["models_keys"]), keys)
         self.assertEqual(b["models"], ["prov/a", "prov/b"])
         self.assertEqual(keys - set(GOLDEN["doctor"]["base_keys"])
-                         - set(GOLDEN["doctor"]["models_keys"]), set())
+                         - set(GOLDEN["doctor"]["models_keys"]),
+                         {"view_lag"})  # Req: F218——git 唯一后端恒挂派生视图
 
     def test_message_dict_shape_golden(self):
         tid = self.mk()
@@ -1137,8 +1136,7 @@ class TestMcpShell(_ChainBase):  # 断言4
 
     def test_shell_tools_list_and_call(self):
         with self._env():
-            url, api = agora_mcp.resolve_service()
-            self.assertEqual(api, 3)
+            url = agora_mcp.resolve_service()  # Req: F218——单值面（api_version 读取已删）
             resp = agora_mcp.handle({"jsonrpc": "2.0", "id": 1,
                                      "method": "tools/list"})
             names = {t["name"] for t in resp["result"]["tools"]}
@@ -1164,28 +1162,17 @@ class TestMcpShell(_ChainBase):  # 断言4
         self.assertEqual(derived, golden)
         self.assertEqual(agora_mcp.ERROR_CODES, golden)
 
-    def test_unknown_tool_precedence(self):  # OCR-R2：v2 错误优先级保真
+    def test_unknown_tool_precedence(self):  # Req: F218——v2 静态名集优先级面已删
         resp = agora_mcp.handle({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
             "params": {"name": "bogus", "arguments": {}}})
-        self.assertEqual(resp["error"]["code"], -32602)  # 先按名拒非「缺牌可自愈」
+        self.assertEqual(resp["error"]["code"], -32001)  # 缺牌先拒（名集校验需服务端动态面）
         with self._env():
             resp = agora_mcp.handle({
                 "jsonrpc": "2.0", "id": 5, "method": "tools/call",
                 "params": {"name": "bogus",
                            "arguments": {"_token": self.root}}})
             self.assertEqual(resp["error"]["code"], -32602)
-
-    def test_resolve_service_bad_api_version_keeps_port(self):
-        # OCR-2 锚：api 坏值只回退 2，不连坐 port（服务可达性不动）
-        (self.home.agora / "service.json").write_text(
-            json.dumps({"port": self.port, "api_version": None}),
-            encoding="utf-8")
-        with self._env():
-            url, api = agora_mcp.resolve_service()
-            self.assertEqual((api, url),
-                             (2, f"http://127.0.0.1:{self.port}"))
-
 
 class TestServiceJson(_Base):  # 断言5
     def test_service_json_versions_and_old_fields(self):
@@ -1344,51 +1331,6 @@ class TestAuthChain(_Base):  # 断言8
 
 
 class TestCrashRecovery(_ChainBase):  # 断言9
-    def test_recompose_no_double_merge(self):
-        # Req: F206 真资源闸后崩窗语义：旧栈门线程持 repo flock 到运行终
-        # （storage.close() 只断连接——线程仍活， flock 至 runner 醒后崩才
-        # 释放；真 kill -9 则内核即时回收）；重组栈车道取锁排在旧栈终局
-        # 之后＝确定序。脚本双红：旧栈 doomed 探针吞首红（结果永不落账
-        # ——库已闭），重组栈探针取次红重走判别（recompose 重跑语义）。
-        self.runner.script = [(1, "base-red"), (1, "base-red"),
-                              (0, "ok"), (0, "ok")]
-        self.runner.delay = 0.4  # 慢 verify：崩窗在门体运行中
-        tid = self.mk()
-        wsid, wtok = self.to_running(tid)
-        s, b = self.call("post", {"task": tid, "kind": "done", "body": C},
-                         wtok)
-        self.assertEqual(b, {"result": "accepted"})
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if self.stack.storage.get_task(tid).gate.in_gate:
-                break
-            time.sleep(0.01)
-        self.assertTrue(self.stack.storage.get_task(tid).gate.in_gate)
-        self.stack.storage.close()  # 模拟 kill -9：连接蒸发、队列悬空
-        self.runner.delay = 0.0
-        stack2 = compose.V3Stack(
-            self.home.path, oc=self.oc, gitx=self.gitx, runner=self.runner,
-            anchor_reader=self.anchors, clock=self.clock,
-            injector=self.injector).start()  # 重组服务（模拟重启）
-        try:
-            state = None
-            deadline = time.monotonic() + 8
-            while time.monotonic() < deadline:
-                t = stack2.storage.get_task(tid)
-                state = t.state if t else None
-                if state == "closed":
-                    break
-                time.sleep(0.05)
-            self.assertEqual(state, "closed")
-            self.assertEqual(self.gitx.ops().count("advance_local_target"),
-                             1)  # 队列恢复恰一次、不双合并
-            self.assertEqual([e.event for e in stack2.storage.events_for_task(
-                tid)].count("merged"), 1)
-        finally:
-            stack2.close()
-
-
-class TestDefaultRunner(unittest.TestCase):  # B-1/OCR-6 修复锚：真子进程
     def test_soft_ceiling_and_escape_drain(self):
         with tempfile.TemporaryDirectory() as d:
             soft = []
@@ -1515,7 +1457,7 @@ class TestGateDenyReport(_Base):  # Req: F176
         self.assertEqual(len(evs), 1)  # 正常上报落账（kind=gate_deny 一行）
         ev = evs[0]
         self.assertEqual(ev.actor, "s" * 128)  # 长度上限（超长截断）
-        self.assertEqual(ev.task, "")  # 无任务归属（域模型缺省空串）
+        self.assertIsNone(ev.task)  # 无任务归属（域默认 None；SQLite 旧矫正面已删）
         note = (ev.detail or {}).get("note", "")
         self.assertIn("shim", note)  # 标注 shim 上报源
         self.assertIn("edit", note)

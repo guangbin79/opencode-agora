@@ -1,9 +1,6 @@
-"""Req: F157 — GitStore Phase 3 cutover（spec wiki/spec/gitstore-phase3-cutover.md）。
+"""Req: F157/F218 — GitStore Phase 3 cutover（spec wiki/spec/gitstore-phase3-cutover.md）。
 
 断言清单（spec「Tests」逐条机械判定）：
-TestGitCutoverMigrate——dry-run 零写入（源指纹/目标零创建/报告落请求位）、
-apply F156 标记/报告语义（JSON head/txs 与盘面真值对账）、重跑幂等（计数
-等价）、中止归一 migration_aborted（源零修改）。
 TestGitCutoverExport——messages/events/ledger 自 GitStore 权威重建、孤儿
 清扫（有界单调 id 规则）、secret 排除（明文牌不出任何导出面）、重启等价
 （重开重放再导出字节一致）、零 SQLite 件、journal 零触碰（head/tx 前后
@@ -13,27 +10,48 @@ TestGitCutoverBackup——bundle 创建＋git bundle verify 校验＋head 对账
 TestGitCutoverSwitchRollback——完整性门（对象损毁/缺活 secret＝零动作拒）、
 门序（标记/同级/外来账本）、冒烟（任务面整读＋head/tx 计数）、切换清单
 （head/tx/迁移报告指纹/时间戳）、同级两步互换与失败恢复、回滚（未前移
-放行/业务 tx 前移拒＋双侧目录不动/清单缺席拒）、CLI 后端旗（sqlite 缺省
-不变/未知 backend exit 2）。
+放行/业务 tx 前移拒＋双侧目录不动/清单缺席拒）、CLI 后端旗已删（未知参
+exit 2）。Req: F218——migrate 段（v2 源读取半面）随 v2/SQLite 栈删除：
+无数据迁移路径，AGORA_HOME 从头开始。
 """
 import hashlib
 import json
 import os
 import stat
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 from agorad.cutover import CutoverError, LEDGER_PATH
 from agorad.domain import (Approval, ApprovalState, Credential,
                            DeliveryReceipt, Event, Task, Timer)
-from agorad.gitcutover import (SWITCH_MANIFEST, backup_home, export_home,
-                               migrate_cmd, rollback, switch)
-from agorad.gitstore import GitStore
-from agorad.migrator import MARKER, REPORT_PATH
-from agorad.storage import StorageError
-from tests import v3_harness as harness
-from tests.test_v3_cutover_cli import TOKEN, _Scratch, agora, seed, v2_fixture
+from agorad.gitcutover import (MARKER, REPORT_PATH, SWITCH_MANIFEST,
+                               backup_home, export_home, rollback, switch)
+from agorad.gitstore import GitStore, StorageError
+
+ROOT = Path(__file__).resolve().parent.parent
+TOKEN = "sekrit-token-f140"
+
+
+def agora(*args, home=None):
+    """脚本级 CLI 调用（断言9 同缝）：rc/stdout/stderr 三件回。"""
+    argv = [sys.executable, str(ROOT / "agora"), *args]
+    env = {k: v for k, v in os.environ.items() if k != "AGORA_HOME"}
+    if home is not None:
+        argv += ["--home", str(home)]
+    return subprocess.run(argv, capture_output=True, text=True, env=env,
+                          cwd=str(ROOT))
+
+
+class _Scratch(unittest.TestCase):
+    """tmp 工作区（/tmp/opencode 下，e2e 与单元共用）。"""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix="f157-", dir="/tmp/opencode"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(
+            self.work, ignore_errors=True))
 
 JOURNAL_REF = "refs/agora/journal"
 
@@ -136,73 +154,6 @@ def _bundle_heads(bundle, state):
             (line.split(" ", 1) for line in out.stdout.splitlines())}
 
 
-class TestGitCutoverMigrate(_Scratch):
-    def test_dry_run_zero_writes_report_readable(self):
-        src = v2_fixture(self.work)
-        before = harness.digest_tree(src.path)
-        target = self.work / "v3git"
-        report_path = self.work / "dry.json"
-        report = migrate_cmd(src.path, target, report_path=report_path)
-        self.assertTrue(report["dry_run"])
-        self.assertEqual(report["target"], str(target))
-        self.assertEqual(report["backend"], "git")
-        self.assertIsInstance(report["journal"]["head"], str)
-        self.assertGreaterEqual(report["journal"]["txs"], 1)
-        self.assertFalse(target.exists())  # 目标零创建
-        self.assertEqual(harness.digest_tree(src.path), before)  # 源只读
-        on_disk = json.loads(report_path.read_text("utf-8"))
-        self.assertEqual(on_disk["tasks"]["total"], 10)
-        self.assertEqual(on_disk["messages"]["count"], 2)
-
-    def test_apply_marker_report_idempotent(self):
-        src = v2_fixture(self.work)
-        before = harness.digest_tree(src.path)
-        target = self.work / "v3git"
-        report = migrate_cmd(src.path, target, apply=True)
-        self.assertIsNone(report.get("dry_run"))
-        self.assertEqual(report["backend"], "git")
-        marker = json.loads((target / MARKER).read_text("utf-8"))
-        self.assertEqual((marker["complete"], marker["backend"]),
-                         (True, "git"))
-        on_disk = json.loads((target / REPORT_PATH).read_text("utf-8"))
-        self.assertEqual(on_disk["journal"]["head"], marker["head"])
-        st = GitStore(target / "state")  # 标记与盘面真值对账
-        try:
-            self.assertEqual((st.head, st.tx_count),
-                             (marker["head"], marker["txs"]))
-            counts1 = (len(st.tasks_all()), len(st.messages_all()),
-                       len(st.events_all()), st.tx_count)
-        finally:
-            st.close()
-        migrate_cmd(src.path, target, apply=True)  # 重跑幂等（确定性重建）
-        st = GitStore(target / "state")
-        try:
-            marker2 = json.loads((target / MARKER).read_text("utf-8"))
-            self.assertEqual((st.head, st.tx_count),
-                             (marker2["head"], marker2["txs"]))
-            self.assertEqual(
-                (len(st.tasks_all()), len(st.messages_all()),
-                 len(st.events_all()), st.tx_count), counts1)
-        finally:
-            st.close()
-        self.assertEqual(harness.digest_tree(src.path), before)
-        r = agora("migrate", "--backend", "git", "--source", str(src.path),
-                  "--target", str(self.work / "v3cli"))
-        self.assertEqual(r.returncode, 0, r.stderr)  # CLI git 旗贯通
-        self.assertEqual(json.loads(r.stdout)["backend"], "git")
-        self.assertFalse((self.work / "v3cli").exists())  # 缺省 dry-run
-
-    def test_abort_maps_recoverable_cli(self):
-        empty = harness.TempAgoraHome(root=self.work)  # 无快照源
-        target = self.work / "v3git"
-        r = agora("migrate", "--backend", "git",
-                  "--source", str(empty.path), "--target", str(target))
-        self.assertEqual(r.returncode, 1)
-        self.assertEqual(json.loads(r.stderr)["error"]["code"],
-                         "migration_aborted")
-        self.assertFalse(target.exists())
-
-
 class TestGitCutoverExport(_Scratch):
     def setUp(self):
         super().setUp()
@@ -293,7 +244,7 @@ class TestGitCutoverExport(_Scratch):
         with self.assertRaises(CutoverError) as cm:
             export_home(empty)
         self.assertEqual(cm.exception.code, "no_journal")
-        r = agora("export", "--backend", "git", "--home", str(empty))
+        r = agora("export", "--home", str(empty))
         self.assertEqual(r.returncode, 1)
         self.assertEqual(json.loads(r.stderr)["error"]["code"], "no_journal")
 
@@ -351,7 +302,7 @@ class TestGitCutoverBackup(_Scratch):
         self.assertEqual(cm.exception.code, "backup_verify_failed")
         self.assertFalse((self.work / "b3.bundle.tmp").exists())
         self.assertFalse((self.work / "b3.bundle").exists())
-        r = agora("backup", "--backend", "git", "--home", str(self.home),
+        r = agora("backup", "--home", str(self.home),
                   "--out", str(self.work / "b4.bundle"))
         self.assertEqual(r.returncode, 0, r.stderr)  # 失败后重试可成功
 
@@ -403,15 +354,14 @@ class TestGitCutoverSwitchRollback(_Scratch):
         (new / "state" / "agora.db").unlink()
 
     def test_switch_smoke_manifest_swap_and_rollback(self):
-        src = v2_fixture(self.work)  # 真迁移面：报告指纹可对账
-        old = self.work / "plaza"
-        src.path.rename(old)
-        src.cleanup = lambda: None
-        new = self.work / "v3git"
-        migrate_cmd(old, new, apply=True)
+        # Req: F218——迁移面已删：切换对改 git_pair（v2 桩 old＋git seed
+        # new）；报告件手工落盘供清单指纹对账（真迁移产物随 v2 删）
+        old, new = git_pair(self.work)
+        (new / REPORT_PATH).write_text(
+            json.dumps({"switch_prepared": True}, indent=1), encoding="utf-8")
         report = switch(old, new)
         self.assertEqual(report["backend"], "git")
-        self.assertEqual(report["smoke_tasks"], 10)  # 冒烟：任务面整读
+        self.assertEqual(report["smoke_tasks"], 2)  # 冒烟：任务面整读（git seed 2 任务）
         manifest = json.loads((old / SWITCH_MANIFEST).read_text("utf-8"))
         self.assertEqual((manifest["head"], manifest["txs"]),
                          (report["journal"]["head"],
@@ -425,10 +375,10 @@ class TestGitCutoverSwitchRollback(_Scratch):
         self.assertTrue((old / "state" / "journal.git").is_dir())
         self.assertFalse((old / "state" / "agora.db").exists())
         swapped = old.with_name(old.name + ".swapped")
-        self.assertTrue((swapped / "state" / "tasks.jsonl").is_file())
+        self.assertTrue((swapped / "keep.txt").is_file())  # v2 桩 home 原样驻 swapped
         out = rollback(old, new)  # 切换后零业务写——放行回滚
         self.assertEqual(out["rolled_back_to"], str(old))
-        self.assertTrue((old / "state" / "tasks.jsonl").is_file())  # v2 回位
+        self.assertTrue((old / "keep.txt").is_file())  # v2 桩回位
         self.assertFalse(swapped.exists())
         self.assertEqual(_journal_facts(new),
                          (manifest["head"], manifest["txs"]))  # git home 无损
@@ -452,7 +402,7 @@ class TestGitCutoverSwitchRollback(_Scratch):
         self.assertTrue((old / "state" / "journal.git").is_dir())  # 双侧不动
         self.assertTrue(old.with_name(old.name + ".swapped").is_dir())
         self.assertFalse(new.exists())
-        r = agora("rollback", "--backend", "git", "--old", str(old),
+        r = agora("rollback", "--old", str(old),
                   "--new", str(new))
         self.assertEqual(r.returncode, 2)  # 终局（人工决策面）
         manifest = json.loads((old / SWITCH_MANIFEST).read_text("utf-8"))
@@ -529,18 +479,15 @@ class TestGitCutoverSwitchRollback(_Scratch):
         self.assertFalse(old.exists())
         real_rename(swapped, old)  # 手工归位（错误文案给的路）
 
-    def test_cli_backend_flag_defaults_and_unknown(self):
-        sqlite_home = seed(self.work / "v3sql")
-        r = agora("export", home=sqlite_home)  # 缺省 sqlite 不变
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout)["messages"], 3)
+    def test_cli_backend_flag_removed_fail_closed(self):  # Req: F218
+        # --backend 旗随 v2/SQLite 半面删除：argparse 拒未知参（exit 2 零动作）
         git_home = git_seed(self.work / "v3git2")
-        r = agora("export", "--backend", "git", "--home", str(git_home))
+        r = agora("export", "--home", str(git_home))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["backend"], "git")
         bad = agora("export", "--backend", "oracle", "--home",
                     str(git_home))
-        self.assertEqual(bad.returncode, 2)  # 未知 backend fail-closed
+        self.assertEqual(bad.returncode, 2)  # 旗已删：未知参 fail-closed
 
 
 if __name__ == "__main__":

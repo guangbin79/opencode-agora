@@ -22,6 +22,8 @@ agora:   └─ spawns a worker in an isolated git worktree
 You:    "How's it going?"   →   board: ✅ merged
 ```
 
+Ledger stack: agorad runs the v3 git-only backend — an append-only git journal (`state/journal.git`) is the single authority, with a derived flat view (`state/view/`) for humans and scripts; there is no JSONL or SQLite ledger. Upgrading from the v2-era stack starts a fresh `AGORA_HOME` (no data migration by design — the `v2-final` tag in the repo history preserves the old differential baseline).
+
 The difference in one line: **the LLM holds the steering wheel; the machine holds the brakes.** Orchestration — what to run, in what order, when to replan — stays in your conversation, so mid-flight intent (*"now apply the same fix to repoB and repoC"*) becomes a new schedule on the spot. And agents don't grade their own homework here: the verify command runs under the service, not the worker — green means the tests actually passed on the exact commit being merged.
 
 > **Super Agent pillars**: this repo is the dispatch pillar (Router). The other two: [silicon-memory](https://github.com/guangbin79/silicon-memory) (memory/state separation) and [coding-gates](https://github.com/guangbin79/coding-gates) (quality supervision gates). Together they form the super agent implementation.
@@ -83,10 +85,10 @@ Two capabilities this control plane buys in practice:
 
 ```text
 Human ──▶ Main session (skills: agora-dispatch / agora-dispatch-gate / agora-ops)
-              │  MCP (16 tools)
+              │  MCP (24 tools)
               ▼
          agorad — Python stdlib service on localhost
-         state authority · verify gate · auto-merge · message routing
+         state authority (git journal) · verify gate · auto-merge · message routing
          crash recovery · audit ledger
               │
          Per-task git worktrees (enforced isolation; workers = opencode sessions or dsh/pi containers)
@@ -94,7 +96,7 @@ Human ──▶ Main session (skills: agora-dispatch / agora-dispatch-gate / ago
 
 Task lifecycle: `create → dispatch → worker codes → verify (service-run) → auto-merge (ff-only) → closed`
 
-After install, your session gains three skills (agora-dispatch / agora-dispatch-gate / agora-ops) and 16 MCP tools. There is no background planner: the model you talk to **is** the orchestrator — task creation, `after:` chains, cancels, escalation replies are all model decisions from conversation context. agorad stays the state authority: verify executor, merge gate, message router, audit ledger.
+After install, your session gains three skills (agora-dispatch / agora-dispatch-gate / agora-ops) and 24 MCP tools. There is no background planner: the model you talk to **is** the orchestrator — task creation, `after:` chains, cancels, escalation replies are all model decisions from conversation context. agorad stays the state authority: verify executor, merge gate, message router, audit ledger.
 
 Wiki pages under `$AGORA_HOME/wiki/` (everything outside the service-owned `tasks/` prefix) are writable through `wiki_write`/`wiki_read`. The default write is a full-page overwrite; `mode: "append"` is a server-side atomic append (read-concat-write inside the storage write lock, a missing trailing newline is added first), and `wiki_read` returns the page text plus its `hash` (sha256) — pass that back as `expected_hash` for a compare-and-swap guard: on mismatch the write is rejected with 409 and the current hash, page untouched (F180). Client-side read-modify-write races (the F106 incident shape) are closed on the server side.
 
@@ -145,7 +147,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 - **Role-separated credentials** — root / dispatcher / worker session tokens; workers can cancel or register verify only for their own subtasks, never manage parents or other tasks, or read the board
 - **Root token is daemon-bound** — issuance targets the daemon identity (`sid="root"`), never a client session sid, and root calls carrying `X-Agora-Sid` never rebind the token: the live session only updates `main_sid` while task attribution records the real caller sid (chain edges judge by the recorded value). Legacy ledger entries that still bind a root token to a session sid are migrated once at startup back to `sid="root"` (old sid kept in lineage, idempotent, in-flight worker tokens untouched); startup audit remains as a residue watchdog — never revokes, since the root token is often the sole governance credential
 - **Crash recovery** — `kill -9` the service at any moment; append-only state + worker re-injection with the same credentials on restart
-- **Real-time accountability** — escalation pings to the main session, append-only JSONL audit for every state change, health patrol for dead dispatchers
+- **Real-time accountability** — escalation pings to the main session, append-only git-journal audit for every state change, health patrol for dead dispatchers
 - **Same-repo peer coordination** — repo_board exposes in-flight tasks in the same repo plus typed peer notes (claim / dead-end / confirm) with claim-collision receipts — parallel workers coordinate through the ledger without reading each other context (F172/F173)
 - **PR-workflow friendly** — `task_create(target_branch="feature/x")` merges into a feature branch instead of main
 - **Server-side req numbering** — `task_create(req_id="F34")` registers and de-duplicates feature numbers (seeded from `docs/reqs/`, duplicate issuance rejected). Server allocation is the authoritative number source; workers take the number from the task page. Bypassing is not prevented — a convention, not a gate
@@ -160,7 +162,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 | "Tests pass" means | agent says so | agent says so | service ran the command itself |
 | Cross-repo dependencies | manual sequencing | yes | `after:` chains, parallel when unrelated |
 | Merge | manual | varies | automatic, only when both gates are green |
-| Audit trail | none | partial | append-only JSONL, every state change |
+| Audit trail | none | partial | append-only git journal, every state change |
 | Install footprint | — | heavy runtimes | python3 stdlib + git + bun |
 
 ## Configuration

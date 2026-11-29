@@ -30,7 +30,7 @@ from agorad.domain import Credential, DeliveryState, GateState, VerifySpec
 from agorad.gateverify import DoneReject, GateVerifyService
 from agorad.gitstore import GitStore
 from agorad.messaging import MessagingService
-from agorad.storage import Storage
+from agorad.gitstore import GitStore
 from agorad.tasksvc import TaskService
 from tests import v3_harness as harness
 
@@ -207,8 +207,8 @@ class _Base(unittest.TestCase):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
         self.injector = (harness.FaultInjector()
-                         .register("uow").register("dispatch"))
-        self.storage = Storage(self.home.state / "agora.db",
+                         .register("uow").register("dispatch").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish"))
+        self.storage = GitStore(self.home.state,
                                injector=self.injector)
         self.addCleanup(self.storage.close)
         self.clock = FakeClock()
@@ -559,6 +559,7 @@ class TestStateMachine(_Base):  # 断言6
 class TestCancelFamily(_Base):  # 断言7
     def test_leaf_direct_cancel_with_message_and_revocation(self):
         tid = self.seed("ag-c1", state="dispatched", worker_sid="ses-w9")
+        self.home.write_credential(tid, "t")  # F151 铁则：文件先落盘
         with self.storage.uow():
             self.storage.put_credential(Credential(
                 sid="ses-w9", token="t", task_id=tid))
@@ -632,6 +633,7 @@ class TestCancelBusy(_Base):  # 断言14：Req: F212（F28 防误杀忙碌闸＋
     def test_busy_rejected_without_force(self):  # Req: F28
         tid = self.seed("ag-b1", state="dispatched", worker_sid="ses-w1",
                         env_dir="/tmp/envs/ag-b1")
+        self.home.write_credential(tid, "t")  # F151 铁则：文件先落盘
         with self.storage.uow():
             self.storage.put_credential(Credential(
                 sid="ses-w1", token="t", task_id=tid))
@@ -709,14 +711,14 @@ class TestCancelBusy(_Base):  # 断言14：Req: F212（F28 防误杀忙碌闸＋
     def test_cancel_notification_same_uow_atomic(self):  # 崩溃恢复象限
         tid = self.seed("ag-b8", state="dispatched", worker_sid="ses-w9",
                         env_dir="/tmp/envs/ag-b8")
-        self.injector.arm("uow", "after")  # 写完、COMMIT 前
+        self.injector.arm("update-ref", "before")  # 写完、COMMIT 前
         with self.assertRaises(harness.FaultInjected):
             self.svc.cancel(tid, DISPATCHER, "dispatcher")
         self.assertEqual(self.storage.get_task(tid).state, "dispatched")
         self.assertEqual(self.storage.events_for_task(tid), [])  # 零事件
         self.assertEqual(self.storage.messages_for_sid("ses-w9"), [])  # 零通知
         self.assertEqual(self.storage.messages_for_sid(DISPATCHER), [])
-        self.injector.disarm("uow")
+        self.injector.disarm("update-ref")
         self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
                          {"cancelled": 1})  # 重放完整成功
         self.assertEqual([m.kind for m in
@@ -739,6 +741,7 @@ class TestCancelBusy(_Base):  # 断言14：Req: F212（F28 防误杀忙碌闸＋
                            home=str(self.home.path), clock=self.clock)
         tid = self.seed("ag-b10", state="dispatched", worker_sid="ses-w9",
                         env_dir="/tmp/envs/ag-b10")
+        self.home.write_credential(tid, "t")  # F151 铁则：文件先落盘
         with self.storage.uow():
             self.storage.put_credential(Credential(
                 sid="ses-w9", token="t", task_id=tid))
@@ -889,14 +892,14 @@ class TestReverifyDeliver(_Base):  # 断言9
 class TestAtomicMessages(_Base):  # 断言10
     def test_cancel_crash_zero_half_state(self):
         tid = self.seed("ag-k1", state="dispatched", worker_sid="ses-w9")
-        self.injector.arm("uow", "after")  # 写完、COMMIT 前
+        self.injector.arm("update-ref", "before")  # 写完、COMMIT 前
         with self.assertRaises(harness.FaultInjected):
             self.svc.cancel(tid, DISPATCHER, "dispatcher")
         t = self.storage.get_task(tid)
         self.assertEqual(t.state, "dispatched")  # 零半态：任务未动
         self.assertEqual(self.storage.events_for_task(tid), [])  # 零事件
         self.assertEqual(self.storage.messages_for_sid(DISPATCHER), [])
-        self.injector.disarm("uow")
+        self.injector.disarm("update-ref")
         self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
                          {"cancelled": 1})
         self.assertEqual(self.storage.get_task(tid).state, "cancelled")
@@ -907,11 +910,9 @@ class TestAtomicMessages(_Base):  # 断言10
 class TestLastSeenThrottle(_Base):  # 断言11
     def test_batched_window_no_per_call_txn(self):
         tid = self.seed("ag-l1", state="running")
-        reader = self.storage.open_reader()
-        self.addCleanup(reader.close)
 
         def version():
-            return reader.execute("PRAGMA data_version").fetchone()[0]
+            return self.storage.tx_count  # journal 提交计数（写节流观测面）
 
         v0 = version()
         for _ in range(100):  # 逐调用不独立写事务
@@ -1169,32 +1170,6 @@ class TestUsageProjection(unittest.TestCase):  # 断言13：Req: F211（F57 usag
         u = self.storage.get_task(tid).usage
         self.assertEqual((u["input"], u["cost"], u["msgs"]),
                          (2, 0.5, 1))  # 重采集替换非累计
-
-
-class TestUsageProjectionSqliteBoundary(_Base):  # 断言13b：Req: F211 B 册 W2 边界锁
-    """SQLite 后端边界锁：固定列集不携带 usage（F211 ⑤「不改 SQLite」
-    裁定）——done 受理必须成功且 usage 优雅缺席（None）。防未来把
-    usage 加进 _TASK_SCALARS 而漏加 DDL 列（IntegrityError 炸受理面）。"""
-
-    C, E = "c" * 40, "e" * 40
-
-    def setUp(self):
-        super().setUp()
-        self.gate = GateVerifyService(
-            self.storage, self.gitx, lambda env, cmd, **kw: (0, ""),
-            messaging=self.messaging, tasksvc=self.svc,
-            anchors=lambda env: {"head": self.C, "base": self.E,
-                                 "clean": True},
-            home=str(self.home.path), clock=self.clock,
-            usage_reader=self.oc)  # Req: F211 采集面照常注入
-
-    def test_sqlite_accept_done_succeeds_usage_absent(self):
-        self.oc.msgs = [{"type": "assistant", "tokens": {"input": 5}, "cost": 1}]
-        tid = self.seed("ag-u1", state="running", worker_sid=WORKER,
-                        env_dir="/tmp/envs/ag-u1", env_base=self.E)
-        self.assertEqual(self.gate.accept_done(tid, WORKER, self.C), "accepted")
-        t = self.storage.get_task(tid)
-        self.assertEqual((t.state, t.usage), ("done", None))  # 列集白名单＝优雅缺席
 
 
 if __name__ == "__main__":

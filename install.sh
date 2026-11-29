@@ -130,7 +130,7 @@ done
 
 # ---- 4b) agorad 载荷随装（T5 追加项：lift 不再假定与插件同仓——独立安装场景从
 #      $AGORA_HOME/.agora/agorad/main.py 解析；env AGORAD_SCRIPT 可覆写）。
-#      递归拷贝含 access/core/transport 子包（漏子包＝ModuleNotFoundError，lift 必超时）----
+#      递归拷贝含 access 子包（Req: F218——v2 core/transport 子包已删）----
 mkdir -p "$AGORA_HOME/.agora" "$HOME/.local/bin"
 if [ -n "$PKG" ]; then
   # F31 pkg 模式：载荷源＝agora-install 注入的 site-packages agorad 包；
@@ -190,9 +190,6 @@ else
   (
     export AGORA_HOME="$AGORA_HOME" AGORA_OC_URL="$OC_URL"
     if [ -n "$OC_PASSWORD" ]; then export AGORA_OC_PASSWORD="$OC_PASSWORD"; fi
-    # Req: F158 v3/GitStore 显式选择透传（仅显式设置时；不添缺省——缺省 v2/SQLite 不可配置）
-    if [ -n "${AGORA_API_VERSION:-}" ]; then export AGORA_API_VERSION="$AGORA_API_VERSION"; fi
-    if [ -n "${AGORA_BACKEND:-}" ]; then export AGORA_BACKEND="$AGORA_BACKEND"; fi
     if [ -n "$PKG" ]; then  # F31 pkg 模式：agorad 走 PATH console script
       if command -v setsid >/dev/null 2>&1; then exec setsid nohup agorad; fi
       exec nohup agorad
@@ -205,22 +202,17 @@ else
   AD_PID=$!
   ready=""
   for _ in {1..100}; do  # 10s 上限：等就绪行（root 牌行在其前 flush）
-    if grep -Eq "^agorad(-v3)? ready" "$LOG" 2>/dev/null; then ready=1; break; fi  # Req: F158 双 ready 行（v2/v3）
+    if grep -q "^agorad-v3 ready" "$LOG" 2>/dev/null; then ready=1; break; fi  # Req: F218 恒 v3（v2 双 ready 行已删）
     kill -0 "$AD_PID" 2>/dev/null || break
     sleep 0.1
   done
   # 失败转储抹牌行：token 行先于 ready 行落日志（main.py），起而不就绪的转储
   # 不得把 root 牌泼进终端/agent 转录（流式过滤，无 -i，GNU/BSD 同形）
   [ -n "$ready" ] || { sed '/^AGORA_ROOT_TOKEN: /d' "$LOG" >&2; fail "agorad 启动失败（10s 未就绪，见上方输出）"; }
-  tok="$(awk '/^AGORA_ROOT_TOKEN: /{print $2; exit}' "$LOG")"
-  # Req: F158 v3：按 daemon 实测形态（ready 行）判定，非壳 env——agorad.env 旋钮层
-  # 亦可选 v3（ag-fc67bc 文档化用途）；v3 时 authsvc 已在 start 落 JSON 形
-  # root.token（0600），纯文本覆写会与 sweep 对账（JSON 权威）打架
-  if [ -n "$tok" ] && ! grep -q "^agorad-v3 ready" "$LOG" 2>/dev/null; then
-    (umask 077; printf '%s\n' "$tok" > "$ROOT_TOKEN")  # 0600（F1 root 牌唯一落盘点）
-  elif [ ! -s "$ROOT_TOKEN" ]; then
-    fail "未捕获 root 牌且无既有 root.token——异常态，请清 $AGORA_HOME/tokens 后重装"
-  fi  # else: 复装复用既有 root.token（牌持久化，重启不换；v3 无牌行＝DB 已有 root，daemon 落盘在位）
+  # Req: F218——恒 v3：authsvc 已在 start 落 JSON 形 root.token（0600，
+  # JSON 权威），壳不再以纯文本覆写（会与 sweep 对账打架）；复装复用既有
+  # root.token（牌持久化，重启不换）
+  [ -s "$ROOT_TOKEN" ] || fail "root.token 未落（v3 authsvc 应于 start 落牌）——异常态，请清 $AGORA_HOME 后重装"
 fi
 [ -s "$ROOT_TOKEN" ] || fail "root.token 缺失（运行中实例无牌可接管）"
 
@@ -230,7 +222,7 @@ python3 - "$SERVICE_JSON" "$ROOT_TOKEN" <<'PY'
 import json, sys, urllib.request
 port = json.load(open(sys.argv[1]))["port"]
 token = open(sys.argv[2]).read().strip()
-if token.startswith("{"):  # Req: F158 v3 authsvc JSON 形（v2 install 纯文本）——两形同读
+if token.startswith("{"):  # Req: F218 v3 authsvc JSON 形（历史 v2 纯文本容错）——两形同读
     try:
         token = json.loads(token)["token"]
     except (ValueError, KeyError, TypeError) as e:

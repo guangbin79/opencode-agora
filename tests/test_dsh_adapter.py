@@ -7,10 +7,8 @@
      alive/session busy 口径/last_message＋messages 投影/RPC 拒与收口。
   B. HarnessRouter：create 按 harness 路由、注入/探活按 sid 路由、
      model kwarg 兼容（v3 oc 两参面不被 v2 专属 kwarg 打爆）。
-  C. 分流双代：v2（assemble＋httpd 真栈＋StubOpencode＋FakeDsh）——
-     task_create harness 参数/值域/worker 继承与显式拒/dispatch 路由/
-     /cred_for_sid env_dir 容器路径映射（shim 判定链的路径域）；v3
-     （TaskService 桩件）——nested DTO harness、worker 继承/拒、路由。
+  C. 分流（Req: F218——v2 真栈段已随 v2 删）：v3（TaskService 桩件）——
+     nested DTO harness、worker 继承/拒、路由。
 """
 import json
 import os
@@ -524,164 +522,18 @@ class TestHarnessRouter(unittest.TestCase):
         self.assertEqual(r.models(), ["p/m"])
 
 
-# ---- C 段：dispatch 分流双代 ----
-
-class TestV2HarnessRouting(unittest.TestCase):
-    """v2 真栈（assemble＋httpd＋StubOpencode＋FakeDsh 桩）。
-
-    断言面（Req: F184 B2）：task_create harness 参数与值域、worker
-    继承/显式拒、dispatch 路由、/cred_for_sid env_dir 容器路径映射。"""
-
-    def setUp(self):
-        import shutil
-        import tempfile
-        import tests.stub_opencode as stub_mod
-        from agorad.main import assemble
-        from agorad.transport.httpd import make_server
-        self.tmp = Path(tempfile.mkdtemp(prefix="dsh-v2-t-"))
-        self.home = self.tmp / "home"
-        self.home.mkdir()
-        self.stub = stub_mod.StubOpencode()
-        self.stub.start()
-        self.dsh = _DshLike()
-        self.app = assemble(self.home, oc_url=self.stub.base_url,
-                            dsh=self.dsh)
-        self.token = self.app.auth.issue("main", "root")
-        self.httpd = make_server(self.app)
-        threading.Thread(target=self.httpd.serve_forever,
-                         kwargs={"poll_interval": 0.02}, daemon=True).start()
-        self.port = self.httpd.server_address[1]
-        self.repo = self.tmp / "repo"
-        self._git_init(self.repo)
-
-    def tearDown(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        self.stub.stop()
-        import shutil
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    @staticmethod
-    def _git_init(path):
-        import subprocess
-        path.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path,
-                       check=True)
-        subprocess.run(["git", "config", "user.email", "t@t"], cwd=path,
-                       check=True)
-        subprocess.run(["git", "config", "user.name", "t"], cwd=path,
-                       check=True)
-        (path / "base.txt").write_text("base", encoding="utf-8")
-        subprocess.run(["git", "add", "-A"], cwd=path, check=True)
-        subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=path,
-                       check=True)
-
-    def _call(self, path, body, token=None):
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}/{path}",
-            data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json",
-                     "X-Agora-Token": token or self.token}, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=15) as r:
-                return r.status, json.loads(r.read() or b"{}")
-        except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read() or b"{}")
-
-    def _mk_task(self, goal="g", **extra):
-        body = {"goal": goal, "project_dir": str(self.repo),
-                "verify_cmd": "true", **extra}
-        st, r = self._call("task_create", body)
-        self.assertEqual(st, 200, r)
-        return r["task"]
-
-    def _dispatch(self, tid):
-        st, r = self._call("task_dispatch", {"task": tid})
-        self.assertEqual(st, 200, r)
-        return r
-
-    def test_task_create_harness_value_domain(self):
-        tid = self._mk_task(harness="dsh")
-        row = self.app.state.get(tid)
-        self.assertEqual(row.get("harness"), "dsh")
-        tid2 = self._mk_task()
-        self.assertEqual(self.app.state.get(tid2).get("harness"), None)
-        st, r = self._call("task_create", {
-            "goal": "g", "project_dir": str(self.repo),
-            "harness": "carrier_pigeon"})
-        self.assertEqual(st, 403, r)  # 值域拒（v2 Rejected→403 同款域口径）
-        self.assertIn("harness", r["error"])
-
-    def test_dispatch_routes_to_dsh_and_cred_env_dir(self):
-        tid = self._mk_task(harness="dsh")
-        self.dsh.created.clear()
-        self._dispatch(tid)
-        self.assertEqual(len(self.dsh.created), 1)
-        env, boot, title, model = self.dsh.created[0]
-        self.assertEqual(env, self.app.state.get(tid)["env_dir"])
-        self.assertIn(tid, boot)  # boot 信封含任务身份（httpd 装配全文）
-        row = self.app.state.get(tid)
-        self.assertEqual(row["worker_sid"], "session-d1")
-        self.assertEqual(row["state"], "dispatched")
-        # dispatch 后凭据直投：路由到 dsh（worker_sid 命中注册表）
-        self.assertTrue(any(i[1] == "session-d1" for i in self.dsh.injects))
-        # /cred_for_sid：dsh 任务 env_dir＝容器挂载位（shim 路径域）
-        st, r = self._call("cred_for_sid", {"sid": "session-d1"})
-        self.assertEqual(st, 200, r)
-        self.assertEqual(r["env_dir"], "/work/task-env")
-        self.assertEqual(r["tid"], tid)
-
-    def test_cred_for_sid_opencode_env_dir_unchanged(self):
-        tid = self._mk_task()
-        self._dispatch(tid)
-        wsid = self.app.state.get(tid)["worker_sid"]
-        st, r = self._call("cred_for_sid", {"sid": wsid})
-        self.assertEqual(st, 200, r)
-        self.assertEqual(r["env_dir"],
-                         self.app.state.get(tid)["env_dir"])  # 主机路径
-
-    def _worker_token(self, tid):
-        return json.loads(
-            (self.home / "credentials" / f"{tid}.token").read_text(
-                encoding="utf-8"))["token"]
-
-    def test_worker_harness_inheritance_and_rejection(self):
-        tid = self._mk_task(harness="dsh")
-        self._dispatch(tid)
-        wtok = self._worker_token(tid)
-        # 显式传 harness＝拒（F37 同权：model/deliverable 口径）
-        st, r = self._call("task_create", {
-            "goal": "child", "harness": "opencode"}, token=wtok)
-        self.assertEqual(st, 403, r)
-        # 缺省＝继承父任务 harness（dsh）
-        st, r = self._call("task_create", {"goal": "child"}, token=wtok)
-        self.assertEqual(st, 200, r)
-        child = r["task"]
-        self.assertEqual(self.app.state.get(child).get("harness"), "dsh")
-
-
+# ---- C 段：dispatch 分流 ----
 class TestV3HarnessRouting(unittest.TestCase):
     """v3 tasksvc（桩件直构）：nested DTO harness／worker 继承与拒／路由。"""
 
-    def test_migrator_maps_harness_with_default_coerce(self):
-        """评审 B 册 W1/S2 回归锚：v2 行 harness 落 typed 列＋None coerce。"""
-        from agorad.migrator import _map_task
-        row = {"state": "todo", "title": "T", "goal": "g",
-               "harness": "dsh"}
-        t = _map_task("ag-m1", row)
-        self.assertEqual(t.harness, "dsh")
-        self.assertEqual(t.legacy_extra_json, "{}")  # 不落审计位＝typed 落位
-        t2 = _map_task("ag-m2", {"state": "todo", "title": "T", "goal": "g"})
-        self.assertEqual(t2.harness, "opencode")  # 缺行值→缺省（NOT NULL 面）
-
     def setUp(self):
         import shutil
         import tempfile
-        from agorad.storage import Storage
+        from agorad.gitstore import GitStore
         from agorad.tasksvc import TaskService
         from tests.test_v3_task_service import GitxStub, OcStub
         self.tmp = Path(tempfile.mkdtemp(prefix="dsh-v3-t-"))
-        self.storage = Storage(self.tmp / "agora.db")
+        self.storage = GitStore(self.tmp / "state")
         self.gitx = GitxStub()
         self.oc = OcStub()
         self.dsh = _DshLike()

@@ -44,7 +44,7 @@ from agorad.healthsvc import (CAP_MS, GAP0_MS, INFRA_GRACE_MS,
 from agorad.mail import send_email  # Req: F207
 from agorad.main import verify_infra_grace_from_env
 from agorad.messaging import MessagingService
-from agorad.storage import Storage
+from agorad.gitstore import GitStore
 from agorad.tasksvc import TaskService
 from tests import test_v3_gate_port as gateport
 from tests import v3_harness as harness
@@ -151,8 +151,8 @@ class _Base(unittest.TestCase):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
         self.injector = (harness.FaultInjector()
-                         .register("uow").register("dispatch"))
-        self.storage = Storage(self.home.state / "agora.db",
+                         .register("uow").register("dispatch").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish"))
+        self.storage = GitStore(self.home.state,
                                injector=self.injector)
         self.addCleanup(self.storage.close)
         self.clock = FakeClock()
@@ -201,6 +201,8 @@ class _Base(unittest.TestCase):
         return tid
 
     def put_cred(self, sid, token, task_id=None, lineage=()):
+        # F151 签发铁则（git 后端）：外部 secret 文件先落盘后记账
+        self.home.write_credential(task_id or sid, token)
         with self.storage.uow():
             self.storage.put_credential(Credential(
                 sid=sid, token=token, task_id=task_id, lineage=lineage,
@@ -242,12 +244,12 @@ class TestAuthBasics(_Base):  # 断言1
         tid = self.seed("ag-t1", state="running", worker_sid=WORKER)
         live_tid = self.seed("ag-live", state="running", worker_sid="ses-wl")
         self.auth.issue("ses-wl", "worker", task_id=live_tid)  # 在册活件
-        self.injector.arm("uow", "before")
+        self.injector.arm("update-ref", "before")
         with self.assertRaises(Exception):
             self.auth.issue(WORKER, "worker", task_id=tid)  # 崩在 DB 提交前
         self.assertTrue((self.home.credentials / f"{tid}.token").exists())
         self.assertIsNone(self.storage.get_credential(WORKER))  # DB 零残留
-        self.injector.disarm("uow")
+        self.injector.disarm("update-ref")
         swept = AuthService(self.storage, home=str(self.home.path),
                             clock=self.clock, oc=self.oc).sweep()
         self.assertEqual(swept, 1)  # 只清孤儿：活件留、孤儿除
@@ -316,10 +318,10 @@ class TestAuthBasics(_Base):  # 断言1
     def test_rotate_root_crash_window_sweeps_back_to_db(self):
         # R1 B1/C8：文件先落、DB 崩 → 孤儿新文件；sweep 按 DB 权威对账回写
         old, _ = self.auth.issue(ROOT, "root")
-        self.injector.arm("uow", "before")
+        self.injector.arm("update-ref", "before")
         with self.assertRaises(Exception):
             self.auth.rotate_root()  # 崩在 DB 提交前（文件已写新牌）
-        self.injector.disarm("uow")
+        self.injector.disarm("update-ref")
         self.assertEqual(self.auth.identify(old), ("root", "root"))  # DB 旧牌续用
         AuthService(self.storage, home=str(self.home.path),
                     clock=self.clock, oc=self.oc).sweep()
@@ -358,11 +360,10 @@ class TestAuthBasics(_Base):  # 断言1
         self.assertEqual(_mode(path), 0o600)
         self.assertIsNone(self.auth.identify(old))  # 旧 root 牌即废
         self.assertEqual(self.auth.identify(new), ("root", "root"))  # 钉死
-        with self.storage.open_reader() as r, r:  # 无任务行事件经读者断言
-            rows = r.execute("SELECT event, detail_json FROM events "
-                             "WHERE event='root_rotated'").fetchall()
-        self.assertEqual(rows[0][0], "root_rotated")
-        self.assertEqual(json.loads(rows[0][1]), {"revoked": 1})
+        rows = [e for e in self.storage.events_all()  # 无任务行事件经投影断言
+                if e.event == "root_rotated"]
+        self.assertEqual(rows[0].event, "root_rotated")
+        self.assertEqual(rows[0].detail, {"revoked": 1})
 
 
 class TestLineage(_Base):  # 断言2
@@ -1054,7 +1055,7 @@ class TestAuthGitPort(unittest.TestCase):
     def setUp(self):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
-        self.injector = harness.FaultInjector().register("uow")
+        self.injector = harness.FaultInjector().register("uow").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish")
         for fp in ("write-object", "write-tree", "commit-tree",
                    "update-ref", "memory-publish"):  # GitStore 提交面 failpoints
             self.injector.register(fp)
@@ -1583,14 +1584,14 @@ class TestZombieLadder(_Base):  # Req: F205 断言13（F160 梯后半语义段�
         tid = self.seed("ag-cr", state="running", worker_sid=WORKER,
                         created_ms=1)
         self.oc.sessions[WORKER] = {"time": {"updated": 0, "idle": 1}}
-        self.injector.arm("uow", "before")
+        self.injector.arm("update-ref", "before")
         with self.assertRaises(Exception):
             self.tasksvc.redispatch_stalled(tid)  # kill 于派发事务窗
         t = self.storage.get_task(tid)
         self.assertEqual((t.state, t.worker_sid, t.fail_streak),
                          ("running", WORKER, 0))  # 零半状态
         self.assertIsNone(self.storage.get_credential("ses-w2"))
-        self.injector.disarm("uow")
+        self.injector.disarm("update-ref")
         r = self.tasksvc.redispatch_stalled(tid)  # 重启收敛：重派恰一次
         self.assertEqual(r["worker_sid"], "ses-w2")
         self.assertEqual(self.storage.get_task(tid).state, "dispatched")
@@ -1761,11 +1762,11 @@ class TestInfraBackstop(_Base):  # Req: F205 断言14（F130 health tick 兜底�
     def test_mark_crash_window_requeues_once_on_retry(self):  # Req: F130 崩溃恢复象限
         """落账窗 kill（uow 原子回滚）：不投队零半状态，下轮重试恰一次。"""
         self.arm_grace("ag-cw")
-        self.injector.arm("uow", "before")
+        self.injector.arm("update-ref", "before")
         try:
             self.health.tick()  # kill 于 mark 落账事务窗
         finally:
-            self.injector.disarm("uow")
+            self.injector.disarm("update-ref")
         self.assertEqual(self.q, [])  # 未投队
         self.assertIsNotNone(
             self.storage.get_task("ag-cw").gate.verify_infra_grace)  # 计时仍在
@@ -1972,6 +1973,7 @@ class TestRedispatchGuards(_Base):  # Req: F205 断言13负路径（A册终闸 F
         self.oc.create = (lambda env, boot, title=None, model=None:
                           "ses-w2")
         self.stale_row("ag-df", last_seen_ms=self.clock.ms - 25 * MIN)
+        self.home.write_credential("ag-df", "tok-old")  # F151：文件先落盘
         with self.storage.uow():  # 旧牌在册（重派须作废）
             self.storage.put_credential(Credential(
                 sid=WORKER, token="tok-old", task_id="ag-df",

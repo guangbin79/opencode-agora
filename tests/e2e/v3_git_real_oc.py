@@ -5,7 +5,7 @@
 僵死重派→审批挂起/批准恢复。git 后端＝切换后唯一权威账本（journal.git
 在位零 SQLite 工件）；真 opencode＝隔离 XDG 沙箱 serve --service＋真模型
 worker（宿主凭据，goal 即指令——t3_chain 先例）；真 agorad＝
-agorad/main.py 显式 env（AGORA_API_VERSION=3/AGORA_BACKEND=git——
+agorad/main.py（Req: F218——恒 v3+git 缺省，无版本/后端旗；
 test_v3_deployed_entrypoint 部署先例）。
 
 场景（四段，报告增量落盘 tests/e2e/v3_git_real_out/e2e-report.json）：
@@ -220,7 +220,6 @@ class E2E:
 
     def boot_agorad(self):
         env = {**os.environ, "AGORA_HOME": str(self.plaza),
-               "AGORA_API_VERSION": "3", "AGORA_BACKEND": "git",
                "AGORA_OC_URL": self.svc["url"], "AGORA_PORT": "0",
                "AGORA_HEALTH_INTERVAL": "5",
                "PYTHONPATH": str(REPO_ROOT),

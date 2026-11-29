@@ -80,7 +80,7 @@ def _hex40(v):
 
 
 class TaskRepo(typing.Protocol):
-    """storage 公开仓库接口（结构化；agorad.storage.Storage 天然满足）。"""
+    """storage 公开仓库接口（结构化；GitStore 天然满足）。"""
 
     def uow(self): ...
     def upsert_task(self, t: Task): ...

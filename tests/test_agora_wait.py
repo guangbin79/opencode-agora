@@ -858,20 +858,6 @@ class TestCancel(unittest.TestCase):
             self.assertIn(frag, p.stdout, frag)
 
 
-class TestMcpSchema(unittest.TestCase):
-    def test_sleep_rename_points_to_dispatch_watch(self):  # Req: F64 改名不减数
-        import agora_mcp
-        tools = {t["name"]: t for t in agora_mcp._TOOLS}
-        self.assertEqual(len(tools), 17)  # Req: F124 增 task_wait（ag-d68faf 曾增 reverify；Req: F190 增 marks）
-        self.assertNotIn("wait", tools)
-        desc = tools["sleep"]["description"]
-        self.assertNotIn("agora wait", desc)  # 不引用已退役 CLI wait
-        self.assertIn("agora dispatch", desc)
-        self.assertIn("agora watch", desc)
-        self.assertIn("CLI agora dispatch",
-                      tools["task_dispatch"]["description"])
-
-
 class TestStatus(unittest.TestCase):
     """F28 agora status 三态判读：数据 /board＋/doctor，分类客户端推导。"""
 
@@ -899,31 +885,6 @@ class TestStatus(unittest.TestCase):
         v = agora.status_view("t1", self._task("running", self.NOW - 90),
                               set(), self.NOW)
         self.assertEqual(v["last_seen_ago"], 90)
-
-    def test_stale_after_parity_with_server(self):  # Req: F28 客户端锚不漂移
-        from agorad.core import report
-        self.assertEqual(agora._STALE_AFTER, report._STALE_AFTER)
-
-    def test_classification_parity_with_server(self):  # Req: F64 三态同口径不漂移
-        from agorad.core import report
-        now = 1_000_000.0
-        cases = [
-            ({"state": "running", "last_seen": now - 60, "worker_sid": "w"},
-             set()),  # fresh
-            ({"state": "running", "last_seen": now - 3600, "worker_sid": "w"},
-             set()),  # busy_round
-            ({"state": "running", "last_seen": now - 3600, "worker_sid": "w"},
-             {"t1"}),  # stale_candidate
-            ({"state": "running", "last_seen": None, "worker_sid": "w"},
-             set()),  # 无心跳＝冷
-            ({"state": "merged", "last_seen": now - 60, "worker_sid": "w"},
-             set()),  # 终态无判读
-            ({"state": "todo", "last_seen": None, "worker_sid": None},
-             set()),  # 无 worker 无判读
-        ]
-        for t, stale in cases:
-            self.assertEqual(agora.status_view("t1", t, stale, now)["class"],
-                             report.classify("t1", t, stale, now))
 
     def test_status_cli_text_and_json(self):  # Req: F28
         srv = _DetailSrv(self._task("running", time.time() - 60))  # fresh

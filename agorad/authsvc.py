@@ -62,7 +62,7 @@ EV_DISPATCHER_REBIND = "dispatcher_rebind"
 
 
 class AuthRepo(typing.Protocol):
-    """storage 公开仓库接口（结构化；agorad.storage.Storage 天然满足）。"""
+    """storage 公开仓库接口（结构化；GitStore 天然满足）。"""
 
     def uow(self): ...
     def credentials_all(self) -> list[Credential]: ...

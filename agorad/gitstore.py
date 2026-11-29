@@ -54,7 +54,18 @@ from agorad.domain import (Approval, ApprovalState, Artifact, BaseProbe,
                            Event, GateState, MailCursor, Message, Task,
                            Timer, TimerState, VerifySpec,
                            dispatch_secret_key, epoch_ms)
-from agorad.storage import NoActiveUnitOfWork, StorageError, UnitOfWorkViolation
+# Req: F218——v2/SQLite 栈删除后存储错误基族随唯一后端落户本模块
+# （旧家 agorad/storage.py 类定义平移：名字/继承面零变化，消费方 import 改指此处）
+class StorageError(Exception):
+    """存储层基错。"""
+
+
+class NoActiveUnitOfWork(StorageError):
+    """写操作必须身处 with st.uow()（read-decide-write 同事务，设计 §4）。"""
+
+
+class UnitOfWorkViolation(StorageError):
+    """写事务内危险调用（网络/子进程/文件遍历）被守卫拦截。"""
 
 SCHEMA_VERSION = 1
 EPOCH = 1

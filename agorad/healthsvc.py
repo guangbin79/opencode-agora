@@ -100,7 +100,7 @@ _WAIT_DONE = frozenset({"merged", "closed", "cancelled", "blocked"})
 
 
 class TaskRepo(typing.Protocol):
-    """storage 公开仓库接口（结构化；agorad.storage.Storage 天然满足）。"""
+    """storage 公开仓库接口（结构化；GitStore 天然满足）。"""
 
     def uow(self): ...
     def get_task(self, tid) -> Task | None: ...

@@ -52,10 +52,9 @@ from agorad.gatedelivery import GateDeliveryService
 from agorad.gateverify import DiskArtifactSink, DoneReject, GateVerifyService
 from agorad.gitstore import (ALLOWED_VERBS, CommitConflict, CredentialSecretError,
                              ForeignLedgerError, GitStore,
-                             JournalCorruptionError, check_verb)
+                             JournalCorruptionError, NoActiveUnitOfWork,
+                             StorageError, UnitOfWorkViolation, check_verb)
 from agorad.messaging import MessagingService
-from agorad.storage import (NoActiveUnitOfWork, Storage, StorageError,
-                            UnitOfWorkViolation)
 from agorad.tasksvc import TaskService
 from agorad.timersvc import TimerService
 from tests import v3_harness as harness
@@ -2579,22 +2578,14 @@ class TestV3StackBackendSelection(unittest.TestCase):
     def _sqlite_artifacts(self):
         return sorted(p.name for p in self.home.state.glob("agora.db*"))
 
-    def test_default_backend_is_sqlite(self):
+    def test_default_backend_is_git(self):  # Req: F218——缺省写死
         stack = self._stack()
-        self.assertIsInstance(stack.storage, Storage)
-        stack.start()
-        stack.close()
-        self.assertEqual(self._sqlite_artifacts(), ["agora.db"])
-        self.assertFalse((self.home.state / "journal.git").exists())
-
-    def test_git_backend_builds_gitstore_from_state(self):
-        stack = self._stack(backend=gitstore.BACKEND)
         self.assertIsInstance(stack.storage, gitstore.GitStore)
         self.assertTrue((self.home.state / "journal.git").is_dir())
-        self.assertEqual(self._sqlite_artifacts(), [])
+        self.assertEqual(self._sqlite_artifacts(), [])  # 起停零 SQLite 件
         stack.start()
         stack.close()
-        self.assertEqual(self._sqlite_artifacts(), [])  # 起停零 SQLite 件
+        self.assertEqual(self._sqlite_artifacts(), [])
 
     def test_unknown_backend_fails_closed_zero_dirt(self):
         with self.assertRaises(ValueError):

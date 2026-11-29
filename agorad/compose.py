@@ -1,11 +1,11 @@
 """Req: F142 — v3 栈装配（opencode-agora v3 P4-T13a，设计 §1/§4/§8）。
 
-compose＝v3 装配层（§1「main 唯一装配」的 v3 对应件，v2 生产 main/httpd/
-agora_mcp 运行路径零改动——本模块新增并行 v3 面）：从 AGORA_HOME 建
-Storage（schema 初始化）→§4 单一全局写锁（RLock 包 uow——多线程
-transport/gate/health 并发下写事务互斥、无 interleaving 半态；读走独立
-读者连接不被阻塞；同线程嵌套先拿锁再由 storage 拒「不可嵌套」，原语义
-不变不化死锁）→messaging/auth/tasksvc/gatedelivery/healthsvc/peer 全接线。
+compose＝v3 装配层（§1「main 唯一装配」的 v3 对应件）：从 AGORA_HOME 建
+GitStore（Req: F218——v3+git 唯一栈，v2/SQLite 已删）→§4 单一全局写锁
+（RLock 包 uow——多线程 transport/gate/health 并发下写事务互斥、无
+interleaving 半态；读走 GitStore 自身；同线程嵌套先拿锁再由 gitstore 拒
+「不可嵌套」，原语义不变不化死锁）→messaging/auth/tasksvc/gatedelivery/
+healthsvc/peer 全接线。
 
 oc/gitx/runner/anchors/exporter 一律构造注入（测试注入 stub——「oc/gitx
 Protocol 注入」架构守卫锚）：缺省 anchors＝access.read_anchor、runner＝
@@ -13,15 +13,15 @@ Protocol 注入」架构守卫锚）：缺省 anchors＝access.read_anchor、run
 MessageFileExporter（§8 派生导出＋「引用行不悬空」规则复用）。
 
 V3Stack 生命周期：start() 幂等（auth 清扫＋outbox 恢复＋managed 崩窗
-收敛＋done 残留重排恰一次＋单 gate 后台线程——v2 make_server 同款重排）；
-close() 收口（队列哨兵→join→持写锁 wal_checkpoint(TRUNCATE)＋关连接）。
+收敛＋done 残留重排恰一次＋单 gate 后台线程）；close() 收口（队列哨兵
+→join→dsh/pi 容器收口→checkpoint/关连接（GitStore 兼容面））。
 enforce 旗＝内存态（v2 同款：重启默认 on、开/关写审计）。
 
-Req: F155 — 后端选择（spec gitstore-phase3-v3stack-backend）：V3Stack 增
-显式 backend 参数（缺省 sqlite、未知 fail-closed、选择集中 _select_storage
-唯一落点）；git 后端＝GitStore 自 <home>/state 构建＋同 SerialRepo/服务全接
-线，close()/checkpoint_truncate() 兼容语义归 GitStore（幂等 no-op＋ref 失联
-fail-closed）；本切片无 daemon/env/config 生产开关。
+Req: F155/F218 — 后端选择（V3Stack 显式 backend 参数收口）：唯一合法
+backend＝git（缺省即 git，未知 fail-closed，选择集中 _select_storage 唯一
+落点）；git 后端＝GitStore 自 <home>/state 构建＋同 SerialRepo/服务全接
+线，close()/checkpoint_truncate() 兼容语义归 GitStore（幂等 no-op＋ref
+失联 fail-closed）。
 
 边界：timer/approval 服务本体归 T14/T16（传输层占位）；真实 OpenCode
 接线归 T17；wiki 任务页常驻渲染（v2 page_writer 面）不在本任务断言面
@@ -46,8 +46,7 @@ from agorad.access.pi import Pi  # Req: F191
 from agorad.approvalsvc import ApprovalService  # Req: F210
 from agorad.authsvc import ROOT_SID, AuthService
 from agorad.contracts import ContractError
-from agorad.core.peer import TAGS as _PEER_TAGS, claim_path, parse_tag  # Req: F173
-from agorad.verify_hygiene import find_verify_hygiene_issues  # Req: F212 搬家（F214 删除前置——v2 core 旧家纯函数复用勿复制；serverv3 传输层禁 core import，经 V3Stack 属性注入）
+from agorad.verify_hygiene import find_verify_hygiene_issues  # Req: F212 搬家（F218 删除前置——v2 core 旧家纯函数复用勿复制；serverv3 传输层禁 core import，经 V3Stack 属性注入）
 from agorad.cutover import MessageFileExporter
 from agorad.domain import Event, epoch_ms, epoch_seconds
 from agorad.gatedelivery import GateDeliveryService
@@ -57,19 +56,43 @@ from agorad.healthsvc import HealthService
 from agorad.ledger_view import LedgerViewService  # Req: F215
 from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
 from agorad.messaging import MessagingService
-from agorad.storage import Storage
 from agorad.tasksvc import TaskService
 from agorad.timersvc import TimerService
 
 # F32 门环境消毒（压缩版）：剥服务自身态变量后显式副本传子进程
 _GATE_ENV_STRIP = frozenset({"AGORA_HOME", "AGORAD_URL", "AGORA_OC_URL",
-                             "AGORA_OC_PASSWORD", "AGORA_API_VERSION"})
+                             "AGORA_OC_PASSWORD"})
 _VERIFY_POLL = 0.2  # 逃逸后代弃读宽限窗（v2 core.gate 同款）
 _PEER_SOFT_LIMIT = 10     # 同作者任务留言软限（v2 peer.SOFT_LIMIT 同款）
 _PEER_READ_N = 20         # 读面条数上限（最新在前）
 _PEER_FAIL_N = 50         # Req: F173 此路不通尾舱（v2 peer.FAIL_N 同值）
 _PEER_MAX_LEN = 500
 _PEER_LIMIT_MSG = f"留言软限 {_PEER_SOFT_LIMIT} 条/任务已满——沉淀请走 knowledge index"
+
+# Req: F173 peer tag 纯函数（F218 自 v2 core.peer 平移本模块——v3 面
+# PeerBoard 自带，删除前置搬家件；行为零变化，锚随测试不变）
+_PEER_TAGS = ("claim", "fail", "fact")  # repo_board tag 参数值域（读面过滤）
+_PEER_TAG_PREFIXES = (("认领:", "claim"), ("认领：", "claim"),
+                      ("此路不通:", "fail"), ("此路不通：", "fail"),
+                      ("确认:", "fact"), ("确认：", "fact"))
+
+
+def parse_tag(body):
+    """Req: F173 tag 解析：首行前缀命中 → (tag, 去前缀正文)；否则 ("note", 原文)。"""
+    s = str(body)
+    for prefix, tag in _PEER_TAG_PREFIXES:
+        if s.startswith(prefix):
+            return tag, s[len(prefix):]
+    return "note", s
+
+
+def claim_path(rest):
+    """Req: F173 claim 路径：去前缀正文首个空白 token；含 / 或 . 视为路径，否则 None。"""
+    tokens = str(rest).split()
+    if not tokens:
+        return None
+    first = tokens[0]
+    return first if ("/" in first or "." in first) else None
 
 
 def gate_max_concurrent_from_env():
@@ -181,7 +204,7 @@ class _LockedUow:
 
 
 class SerialRepo:
-    """Storage 写锁代理：uow 经全局 RLock 串行；其余方法/属性直通。"""
+    """仓库写锁代理（GitStore）：uow 经全局 RLock 串行；其余方法/属性直通。"""
 
     def __init__(self, store, lock):
         self._store, self._lock = store, lock
@@ -202,16 +225,13 @@ def _repo_key(path):
 
 
 def _select_storage(home, backend, injector):
-    """Req: F155 — 后端选择唯一落点（spec gitstore-phase3-v3stack-backend）：
-    缺省 sqlite 不变、git 经 GitStore 自 <home>/state 构建、未知即拒
-    （fail-closed 零动土）。选择集中装配层——服务/传输零复制（分层守卫
-    禁其 import 存储后端）；生产启动面（daemon/env/config）本切片零改动。"""
+    """Req: F155/F218 — 后端选择唯一落点：恒 GitStore（v2/SQLite 栈已删，
+    唯一合法 backend＝git，未知值 fail-closed 零动土）。选择集中装配层——
+    服务/传输零复制（分层守卫禁其 import 存储后端）。"""
     state = pathlib.Path(home) / "state"
-    if backend != "sqlite" and backend != GIT_BACKEND:  # 先拒后动土（零残留空目录）
-        raise ValueError(f"未知 backend {backend!r}（可用: sqlite、{GIT_BACKEND}）")
-    state.mkdir(parents=True, exist_ok=True)  # Req: F158 部署面裸 home 自举（Storage 不建父目录）
-    if backend == "sqlite":
-        return Storage(state / "agora.db", injector=injector)
+    if backend != GIT_BACKEND:  # 先拒后动土（零残留空目录）
+        raise ValueError(f"未知 backend {backend!r}（唯一可用: {GIT_BACKEND}）")
+    state.mkdir(parents=True, exist_ok=True)  # Req: F158 部署面裸 home 自举
     return GitStore(state, injector=injector)
 
 
@@ -556,7 +576,7 @@ class V3Stack:
                  clock=None, injector=None, exporter=None, emailer=None,
                  verify_timeout=300, verify_ceiling=None, quick_max_files=3,
                  quick_max_lines=30, lock_wait_s=300.0, enforce=True,
-                 backend="sqlite", verify_hygiene=None,
+                 backend=GIT_BACKEND, verify_hygiene=None,
                  verify_infra_grace=1800.0,
                  dsh=None, pi=None,  # Req: F184/F191 适配器（缺省真装；测试可注桩）
                  gate_deadline=None):  # Req: F206 P0-1 看门狗硬顶注入缝（v2 make_server 同位；None＝缺省 max(4×生效预算, 600s)）
@@ -584,12 +604,10 @@ class V3Stack:
         self.storage = _select_storage(self.home, backend, injector)
         repo = SerialRepo(self.storage, self.write_lock)
         self.repo = repo
-        # Req: F215——派生平铺视图（git 后端恒挂）：journal 权威之上的 agent
-        # 可读 view/ 树；提交后回调钩＋增量写线程（记账永不等待视图）。
-        # sqlite 后端无 journal 面天然缺席＝后端选择即装配（非开关旋钮）
-        self.ledger_view = (LedgerViewService(self.storage, self.home,
+        # Req: F215——派生平铺视图（git 唯一后端恒挂）：journal 权威之上的
+        # agent 可读 view/ 树；提交后回调钩＋增量写线程（记账永不等待视图）
+        self.ledger_view = LedgerViewService(self.storage, self.home,
                                               clock=self.clock)
-                            if backend == GIT_BACKEND else None)
         if emailer is None and (pathlib.Path(self.home) / ".agora"
                                 / "email.json").is_file():
             # Req: F207 邮件三件生产装配：email.json 在案即接线（缺省 None

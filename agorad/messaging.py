@@ -1,10 +1,10 @@
 """Req: F134 — v3 message/outbox 应用服务（opencode-agora v3 P2-T7，设计 §5/§8）。
 
 应用服务层（§1 分层第 3 层）：OC 客户端、消息仓库、文件导出器全部经
-Protocol 构造注入——本模块不 import agorad.access／agorad.storage
-（Storage 结构化满足仓库 Protocol 即可；test_architecture.py 守卫），
-零 SQL（SQL 圈禁仅 storage；durable inflight 扫描经仓库只读方法
-receipts_by_status，随 F134 落在 storage.py）。
+Protocol 构造注入——本模块不 import agorad.access／agorad.gitstore
+（GitStore 结构化满足仓库 Protocol 即可；test_architecture.py 守卫）；
+durable inflight 扫描经仓库只读方法 receipts_by_status
+（随 F134 落在 agorad/gitstore.py）。
 
 写路径铁则（§5）：message＋receipt＋event 同一 UoW 复合提交（中途故障
 三表零残留），提交成功后才调 OC——UoW 禁网络（§4），注入必在事务外。
@@ -20,7 +20,7 @@ cursor 值＝last-read message id（§5「id 大于 cursor」口径——mail_cu
 列名 last_read_ms 系 v2 时间戳语义残留，§9 迁移器同按 id 写入）。新 sid
 cursor=0 对血统全量补拉（换号恢复承重墙）。
 
-dedup_key 持久幂等（storage.insert_message 撞键回读原行）；新消息活性
+dedup_key 持久幂等（仓库 insert_message 撞键回读原行）；新消息活性
 判定＝receipt 缺席（本服务不变量：每条新消息同事务配 receipt，故撞键
 回读行必有 receipt 在案）。note digest 满 5 条/最旧存龄 120s 聚合冲刷
 （内存缓冲崩可丢——本体已落库，补拉兜底）；关键 kind 先冲同目标 digest
@@ -30,7 +30,7 @@ dedup_key 持久幂等（storage.insert_message 撞键回读原行）；新消�
 artifact= 产物行（相对 AGORA_HOME 优先）；Req: F207 (F63)：终态迁移经
 mailer 缝外呼终态邮件（mail_transition——人话渲染＋60s 窗，必达独立于
 会话投递）。线程模型：按 transport 单写者装配假设实现
-（v2 _delivery_lock 同款加固归 T8+ 装配面）；写串行由 Storage 单一写锁保证。
+（v2 _delivery_lock 同款加固归 T8+ 装配面）；写串行由装配层单一写锁保证（SerialRepo）。
 """
 import dataclasses
 import pathlib
@@ -88,7 +88,7 @@ def _wants_refs(kind, body, artifact_path):
 
 
 class MessageStore(typing.Protocol):
-    """storage 公开仓库接口（结构化；agorad.storage.Storage 天然满足）。"""
+    """storage 公开仓库接口（结构化；GitStore 天然满足）。"""
 
     def uow(self): ...
     def insert_message(self, *, ts_ms, task_id, kind, from_sid, to_sid, body,

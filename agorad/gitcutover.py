@@ -1,19 +1,17 @@
-"""Req: F157 — GitStore Phase 3 cutover 服务面（spec
+"""Req: F157/F218 — GitStore Phase 3 cutover 服务面（spec
 wiki/spec/gitstore-phase3-cutover.md）。
 
-离线切换动词的 Git 后端：migrate（GitLegacyMigrator 集成）/export
-（GitStore 权威派生重建）/backup（canonical journal bundle＋校验门）/
-switch（重放完整性门＋切换清单＋同级两步互换）/rollback（清单锚定的
-丢写防护门）。SQLite 面（agorad.cutover）缺省零改动——git 仅显式选择
-（CLI --backend git），未知后端 fail-closed；后端选择不做目录内容推断
-（含混 home 只认显式请求）。
+离线切换动词的 Git 后端：export（GitStore 权威派生重建）/backup
+（canonical journal bundle＋校验门）/switch（重放完整性门＋切换清单＋
+同级两步互换）/rollback（清单锚定的丢写防护门）。Req: F218——v2 源
+读取半面（migrate/GitLegacyMigrator 集成）随 v2/SQLite 栈删除：无数据
+迁移路径，AGORA_HOME 从头开始（切换语义保留为通用 home 互换＋完整性门）。
 
-复用面：派生件格式（messages/events/ledger）与孤儿清扫规则、迁移壳
-（dry-run 探针/错误归一/报告落盘）、同级两步互换与失败恢复语义全部
-复用 agorad.cutover 共用面——两后端派生字节同构。Git 特有面：journal
-在位要求（经 JOURNAL_DIRNAME 常量，字面量圈禁 gitstore）、bundle 经
-GitStore（git 子进程圈禁不变）、切换清单＝非 canonical 运维元数据
-（journal 零触碰，rollback 防丢锚点）。
+复用面：派生件格式（messages/events/ledger）与孤儿清扫规则、同级两步
+互换与失败恢复语义全部复用 agorad.cutover 共用面——派生字节同构。Git
+特有面：journal 在位要求（经 JOURNAL_DIRNAME 常量，字面量圈禁
+gitstore）、bundle 经 GitStore（git 子进程圈禁不变）、切换清单＝非
+canonical 运维元数据（journal 零触碰，rollback 防丢锚点）。
 
 安全：导出/备份/清单不含凭据明文（canonical 本就只含摘要＋外部 secret
 键位；bundle 仅 ref 可达对象——外部 secret 文件与 home 内无关件天然
@@ -28,17 +26,20 @@ import pathlib
 import time
 
 from agorad.cutover import (CutoverError, LEDGER_PATH, SWAPPED_SUFFIX,
-                            _atomic_write_bytes, _migrate_cmd,
-                            _require_dir, _rollback_swap, _switch_swap,
-                            _write_derived)
+                            _atomic_write_bytes, _require_dir,
+                            _rollback_swap, _switch_swap, _write_derived)
 from agorad.domain import epoch_ms
-from agorad.gitmigrate import FOREIGN_LEDGERS, GitLegacyMigrator
-from agorad.gitstore import JOURNAL_DIRNAME, JOURNAL_REF, GitStore
-from agorad.migrator import MARKER, REPORT_PATH
-from agorad.storage import StorageError
+from agorad.gitstore import (JOURNAL_DIRNAME, JOURNAL_REF, GitStore,
+                             StorageError)
 
 BACKEND = "git"
 SWITCH_MANIFEST = "state/switch-manifest.json"  # 非 canonical 运维元数据
+# Req: F218——v2 源面删除后随迁本地常量（旧家 agorad.migrator/gitmigrate
+# 平移；值零变化）：完成标记＝切换门锚、报告位＝清单指纹、外来账本＝
+# split-brain 门（git home 恒零 SQLite/JSONL 件）
+MARKER = ".home-complete"  # 完成标记：迁移面产物（现由运维/手工落位）
+REPORT_PATH = "state/migration-report.json"
+FOREIGN_LEDGERS = ("agora.db", "tasks.jsonl")
 
 
 def _require_journal(home):
@@ -46,7 +47,8 @@ def _require_journal(home):
     if not p.is_dir():
         raise CutoverError(
             "no_journal", f"{p}: canonical journal 缺席"
-            "（git 后端须先 migrate --backend git --apply）")
+            f"（git 栈 home 须有 state/{JOURNAL_DIRNAME}——迁移路径已随"
+            " v2 删除，fresh home 由 agorad 启动自建）")
 
 
 def _open_store(home):
@@ -78,16 +80,6 @@ def _ledger(st: GitStore, extra_counts) -> dict:
         "counts": extra_counts,
         "credentials": "excluded (Req: F140 断言8)",
     }
-
-
-# ---- migrate（GitLegacyMigrator 集成；壳语义复用 cutover）----
-
-def migrate_cmd(source, target, *, apply=False, report_path=None):
-    """dry-run＝探针临时目录全流程（source/target 零写入）；apply＝
-    GitLegacyMigrator 全量迁移（F156 完成标记/报告语义原样保全）；
-    MigrationError 归一 migration_aborted（源零修改）。"""
-    return _migrate_cmd(GitLegacyMigrator, source, target, apply=apply,
-                        report_path=report_path)
 
 
 # ---- export_home（GitStore 权威派生重建）----
@@ -126,7 +118,7 @@ def _precreate_private(path: pathlib.Path):
     """tmp 位预建 0600 普通文件（O_EXCL＋O_NOFOLLOW——预置符号链接即拒，
     评审环 C 册 R1；与 _atomic_write_bytes 同口径）。git 仍按自身口径重开
     该路径（0664 重建——chmod 收口不可省）。
-    shortcut: dest.parent 可写攻击者的主动竞态（unlink＋换链）不设防，dirfd 级收口待与 SQLite 备份面统一。"""
+    shortcut: dest.parent 可写攻击者的主动竞态（unlink＋换链）不设防，dirfd 级收口待后续单独收（SQLite 备份面已随 v2 删，不再有统一对端）。"""
     fd = os.open(path, os.O_CREAT | os.O_EXCL
                  | getattr(os, "O_NOFOLLOW", 0), 0o600)
     os.close(fd)
@@ -221,8 +213,8 @@ def switch(old, new):
     if not (new / MARKER).is_file():
         raise CutoverError(
             "new_home_incomplete",
-            f"{new / MARKER}: 迁移完成标记缺席"
-            "（先 migrate --backend git --apply）")
+            f"{new / MARKER}: 完成标记缺席"
+            "（v2 迁移路径已删——新 home 须人工确认完整后自落该标记）")
     foreign = [n for n in FOREIGN_LEDGERS
                if (new / "state" / n).exists()]
     if foreign:  # git 模式零 SQLite 件（外来账本在位＝异源混账）

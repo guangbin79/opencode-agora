@@ -23,7 +23,7 @@ import unittest
 from agorad import compose, domain
 from agorad.mail import human_mail, send_email
 from agorad.messaging import MessagingService
-from agorad.storage import Storage
+from agorad.gitstore import GitStore
 from agorad.tasksvc import TaskService
 from tests import v3_harness as harness
 
@@ -99,7 +99,7 @@ class _Base(unittest.TestCase):
     def setUp(self):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
-        self.storage = Storage(self.home.state / "agora.db")
+        self.storage = GitStore(self.home.state)
         self.addCleanup(self.storage.close)
         self.clock = FakeClock()
         self.oc = OcStub()

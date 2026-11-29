@@ -194,7 +194,7 @@ class SpawnTracker:
 
 
 class TaskRepo(typing.Protocol):
-    """storage 公开仓库接口（结构化满足；agorad.storage.Storage 天然满足）。"""
+    """storage 公开仓库接口（结构化满足；GitStore 天然满足）。"""
 
     def uow(self): ...
     def get_task(self, tid): ...

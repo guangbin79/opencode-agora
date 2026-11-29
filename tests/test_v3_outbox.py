@@ -13,7 +13,7 @@ import unittest
 from agorad import domain
 from agorad.messaging import (DIGEST_N, DIGEST_T_MS, LEASE_MS,
                               MessagingService)
-from agorad.storage import Storage
+from agorad.gitstore import GitStore
 from tests import v3_harness as harness
 
 
@@ -30,12 +30,7 @@ class OcStub:
     def _seen(self):
         if self.storage is None:
             return None
-        reader = self.storage.open_reader()
-        try:
-            return reader.execute(
-                "SELECT COUNT(*) FROM messages").fetchone()[0]
-        finally:
-            reader.close()
+        return len(self.storage.messages_all())
 
     def _record(self, channel, sid, text):
         self.calls.append((channel, sid, text, self._seen()))
@@ -87,11 +82,14 @@ class _FailingExporter:
 
 
 def count(storage, table):
-    reader = storage.open_reader()
-    try:
-        return reader.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-    finally:
-        reader.close()
+    """行数观测（GitStore 公共投影面；table＝messages/events/receipts）。"""
+    if table == "messages":
+        return len(storage.messages_all())
+    if table == "events":
+        return len(storage.events_all())
+    if table == "delivery_receipts":
+        return len(storage.receipts_all())
+    raise ValueError(table)
 
 
 class _Base(unittest.TestCase):
@@ -101,8 +99,8 @@ class _Base(unittest.TestCase):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
         self.injector = (harness.FaultInjector()
-                         .register("uow").register("dispatch"))
-        self.storage = Storage(self.home.state / "agora.db",
+                         .register("uow").register("dispatch").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish"))
+        self.storage = GitStore(self.home.state,
                                injector=self.injector)
         self.addCleanup(self.storage.close)
         self.clock = FakeClock()
@@ -122,13 +120,13 @@ class _Base(unittest.TestCase):
 
 class TestWritePath(_Base):  # 断言1
     def test_fault_mid_uow_zero_residue_then_commit_before_oc(self):
-        self.injector.arm("uow", "after")  # 写完、COMMIT 前中途炸
+        self.injector.arm("update-ref", "before")  # 写完、COMMIT 前中途炸
         with self.assertRaises(harness.FaultInjected):
             self.svc.post("w", "d", self.TID, "note", "hello")
         for table in ("messages", "delivery_receipts", "events"):
             self.assertEqual(count(self.storage, table), 0, table)  # 三表零残留
         self.assertEqual(self.oc.calls, [])  # 未提交→OC 零调用
-        self.injector.disarm("uow")
+        self.injector.disarm("update-ref")
         self.svc.post("w", "d", self.TID, "question", "hi")  # wake 通道
         [(channel, sid, text, seen)] = self.oc.calls
         self.assertEqual((channel, sid), ("inject", "d"))
@@ -207,6 +205,7 @@ class TestLineageBackfill(_Base):  # 断言4
         self.assertEqual([m.id for m in got], [1, 2])
         self.assertEqual(self.svc.pull("ses-old"), [])
         self.assertEqual(self.svc.pull("ses-other"), [])  # 无血统不可见
+        self.home.write_credential("ses-new", "t")  # F151 签发铁则：secret 文件先落盘
         with self.storage.uow():  # credential lineage 模拟换号
             self.storage.put_credential(domain.Credential(
                 sid="ses-new", token="t", lineage=("ses-old",)))

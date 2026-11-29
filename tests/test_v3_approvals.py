@@ -36,7 +36,7 @@ import urllib.request
 from agorad import compose, contracts, serverv3
 from agorad.domain import Approval, ApprovalState, Credential, Task
 from agorad.messaging import MessagingService
-from agorad.storage import Storage
+from agorad.gitstore import GitStore
 from agorad.approvalsvc import (ApprovalService, EV_DENIED,
                                  SESSION_PENDING_MAX)
 from tests import v3_harness as harness
@@ -94,12 +94,12 @@ class _SvcBase(unittest.TestCase):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
         self.injector = (harness.FaultInjector()
-                         .register("uow").register("dispatch")
+                         .register("uow").register("dispatch").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish")
                          .register("approval_request")
                          .register("approval_reply"))
         self.clock = FakeClock()
         self.oc = OcStub()
-        self.storage = Storage(self.home.state / "agora.db",
+        self.storage = GitStore(self.home.state,
                                injector=self.injector)
         self.addCleanup(self.storage.close)
         self.repo = compose.SerialRepo(self.storage, threading.RLock())
@@ -119,6 +119,15 @@ class _SvcBase(unittest.TestCase):
         return tid
 
     def seed_cred(self, sid, task_id=None):
+        tok = f"tok-{sid}"
+        # F151 铁则：外部 secret 先落盘（三形态同 gitstore._secret_path：
+        # root→.agora/root.token、worker→credentials/<task_id>、
+        # dispatcher→credentials/<sid>）
+        if sid == "root":
+            (self.home.agora / "root.token").write_text(
+                json.dumps({"token": tok}) + "\n", encoding="utf-8")
+        else:
+            self.home.write_credential(task_id or sid, tok)
         with self.storage.uow():
             self.storage.put_credential(Credential(
                 sid=sid, token=f"tok-{sid}", task_id=task_id, created_ms=1))

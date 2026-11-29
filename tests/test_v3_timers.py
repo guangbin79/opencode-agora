@@ -23,7 +23,6 @@
   不扰差分（equivalence 归全量验收）。
 """
 import json
-import sqlite3
 import threading
 import time
 import unittest
@@ -33,7 +32,7 @@ import urllib.request
 from agorad import compose, contracts, serverv3
 from agorad.domain import Task, Timer, TimerState, timer_transition
 from agorad.messaging import MessagingService
-from agorad.storage import SCHEMA_VERSION, Storage
+from agorad.gitstore import GitStore
 from agorad.tasksvc import TaskService
 from agorad.timersvc import TimerService
 from tests import v3_harness as harness
@@ -91,11 +90,11 @@ class _SvcBase(unittest.TestCase):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
         self.injector = (harness.FaultInjector()
-                         .register("uow").register("dispatch")
+                         .register("uow").register("dispatch").register("write-object").register("write-tree").register("commit-tree").register("update-ref").register("memory-publish")
                          .register("timer_fire").register("timer_firing"))
         self.clock = FakeClock()
         self.oc = OcStub()
-        self.storage = Storage(self.home.state / "agora.db",
+        self.storage = GitStore(self.home.state,
                                injector=self.injector)
         self.addCleanup(self.storage.close)
         # 装配同款写锁代理（compose.SerialRepo）——并发面与生产同构
@@ -245,14 +244,6 @@ class TestContractValidation(_SvcBase):  # 断言1
         self.assertTrue(self._err("conflict", lambda: self.create(
             after=None, due_at=base + 1, key="k3")))
 
-    def test_client_key_unique_index_enforced(self):
-        # 评审环 B2 索引背书：(task_id, client_key) 唯一——旁路双插被 DB 拒
-        from agorad.domain import Timer as _T
-        self.create(key="k1")
-        with self.storage.uow(), self.assertRaises(Exception):
-            self.storage.upsert_timer(_T(
-                id="tm-dupe", task_id="ag-t01", client_key="k1"))
-
     def test_unknown_target_rejected_by_contract(self):
         from agorad.contracts import validate_params
         with self.assertRaises(contracts.ContractError):
@@ -334,7 +325,7 @@ class TestTargetAddressing(_SvcBase):  # 断言3
                              ("todo", False)):
             home = harness.TempAgoraHome()
             self.addCleanup(home.cleanup)
-            storage = Storage(home.state / "agora.db")
+            storage = GitStore(home.state)
             self.addCleanup(storage.close)
             clock = FakeClock()
             msg = MessagingService(storage, OcStub(), clock=clock)
@@ -850,53 +841,6 @@ class TestMissingWorker(_SvcBase):  # 断言9
             self.storage.upsert_task(mk_task(state="dispatched"))
         self.assertEqual(self.svc.scan(), 1)
         self.assertEqual(self.messages()[0].to_sid, WORKER)
-
-
-class TestIndexesAndSchema(_SvcBase):  # 断言10
-    def test_due_scan_hits_index_no_table_scan(self):
-        reader = self.storage.open_reader()
-        self.addCleanup(reader.close)
-        detail = " | ".join(row[3] for row in reader.execute(
-            "EXPLAIN QUERY PLAN SELECT id FROM timers "
-            "WHERE status='pending' AND due_ms<=? "
-            "ORDER BY due_ms, id LIMIT 32", (self.clock.ms,)))
-        self.assertNotIn("SCAN", detail)
-        self.assertIn("INDEX", detail)
-
-    def test_v6_columns_present_and_roundtrip(self):
-        reader = self.storage.open_reader()
-        self.addCleanup(reader.close)
-        cols = {r[1] for r in reader.execute("PRAGMA table_info(timers)")}
-        self.assertTrue({"body", "created_by", "client_key"} <= cols)
-        self.assertEqual(
-            reader.execute("PRAGMA user_version").fetchone()[0],
-            SCHEMA_VERSION)
-        self.seed_task()
-        self.create(after=5, body="正文", key="k")
-        tm = self.storage.timers_all()[0]
-        self.assertEqual((tm.body, tm.created_by, tm.client_key),
-                         ("正文", DISPATCHER, "k"))
-
-    def test_v5_upgrade_adds_columns(self):
-        db = self.home.state / "agora.db"
-        self.storage.close()  # 让位迁移者
-        conn = sqlite3.connect(db)
-        conn.executescript(
-            "DROP TABLE timers;"  # 换装 v5 旧形状（无 F145 三列）
-            "PRAGMA user_version=5;"
-            "CREATE TABLE timers(id TEXT PRIMARY KEY,"
-            " task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,"
-            " target_role TEXT NOT NULL DEFAULT 'worker',"
-            " due_ms INTEGER NOT NULL DEFAULT 0,"
-            " status TEXT NOT NULL DEFAULT 'pending',"
-            " created_ms INTEGER, fired_ms INTEGER);")
-        conn.close()
-        upgraded = Storage(db)
-        self.addCleanup(upgraded.close)
-        reader = upgraded.open_reader()
-        self.addCleanup(reader.close)
-        cols = {r[1] for r in reader.execute("PRAGMA table_info(timers)")}
-        self.assertTrue({"body", "created_by", "client_key"} <= cols)
 
 
 if __name__ == "__main__":

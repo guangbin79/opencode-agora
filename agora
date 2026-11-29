@@ -9,11 +9,11 @@ docker wait / kubectl wait 约定。status 子命令（F28 防误杀）单查任
 持 dispatcher 牌经 MCP 被归属细判拒的他池任务，走 root CLI 通道取消。
 reverify 子命令（ag-d68faf）薄代理 /reverify 把 done 驻留任务重排入
 验证门——verify-dead 停车恢复不再依赖整服务重启。
-F140 离线动词（export/backup/migrate/switch/rollback）：v3 切换/导出/备份
-（设计 §8/§9）——数据面＝本地 SQLite 权威（经 agorad.cutover 延迟导入），
-不连服务不触网络；退出码与 HTTP 谓词同契约（0 成功/1 可恢复/2 异常）。
-F157 --backend git：同一动词族的 GitStore 后端（agorad.gitcutover 动态
-导入——sqlite 缺省面零 git 模块触达；未知 backend 拒，exit 2 零动作）。
+F140 离线动词（export/backup/switch/rollback）：v3 切换/导出/备份（设计
+§8/§9）——数据面＝本地 GitStore canonical journal 权威（经 agorad.cutover
+共用面＋agorad.gitcutover 延迟导入），不连服务不触网络；退出码与 HTTP
+谓词同契约（0 成功/1 可恢复/2 异常）。Req: F218——v2 源读取半面（migrate
+动词＋--backend 旗）随 v2/SQLite 栈删除：无数据迁移路径，恒 git 后端。
 取数照抄 board_tui.py 形态：
 $AGORA_HOME/.agora/{root.token,service.json}，零直读状态文件、零格式逆向。
 非 MCP agora sleep（那是 agent 回合内本地睡眠，两者不互替）。
@@ -357,48 +357,34 @@ def _offline(a, build):
         return 1 if e.recoverable else 2
 
 
-def _backend_mod(a):
-    """F157 离线动词后端选择点（同 compose._select_storage 语义）：sqlite
-    缺省＝agorad.cutover（零 git 模块触达，现有命令行为不变）；git＝
-    agorad.gitcutover（importlib 动态面——入口静态依赖仍仅 agorad.cutover）；
-    未知值 argparse choices 已拒（exit 2 零动作），此处兜底 fail-closed。"""
+def _backend_mod():
+    """F157/F218 离线动词后端面：恒 agorad.gitcutover（v2/SQLite 半面
+    已删——importlib 动态面保持入口静态依赖仅 agorad.cutover 共用面）。"""
     import importlib
-    backend = getattr(a, "backend", "sqlite")
-    if backend not in ("sqlite", "git"):
-        raise ValueError(f"未知 backend {backend!r}（可用: sqlite、git）")
-    return importlib.import_module(
-        "agorad.gitcutover" if backend == "git" else "agorad.cutover")
+    return importlib.import_module("agorad.gitcutover")
 
 
 def run_export(a):
     def go():
-        return _backend_mod(a).export_home(_home_from(a), out=a.out)
+        return _backend_mod().export_home(_home_from(a), out=a.out)
     return _offline(a, go)
 
 
 def run_backup(a):
     def go():
-        return _backend_mod(a).backup_home(_home_from(a), a.out)
-    return _offline(a, go)
-
-
-def run_migrate(a):
-    def go():
-        return _backend_mod(a).migrate_cmd(a.source, a.target,
-                                           apply=a.apply,
-                                           report_path=a.report)
+        return _backend_mod().backup_home(_home_from(a), a.out)
     return _offline(a, go)
 
 
 def run_switch(a):
     def go():
-        return _backend_mod(a).switch(a.old, a.new)
+        return _backend_mod().switch(a.old, a.new)
     return _offline(a, go)
 
 
 def run_rollback(a):
     def go():
-        return _backend_mod(a).rollback(a.old, a.new)
+        return _backend_mod().rollback(a.old, a.new)
     return _offline(a, go)
 
 
@@ -408,7 +394,7 @@ def _parser():
         description="agora CLI——bash 可判定的条件谓词（F14→F104）：dispatch＝"
                     "派发＋等待一体、cancel＝中止任务、reverify＝done 驻留重排"
                     "（双写面），watch/status 只读；F140 离线动词（export/"
-                    "backup/migrate/switch/rollback）＝v3 切换/导出/备份。")
+                    "backup/switch/rollback）＝v3 切换/导出/备份。")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
     d = sub.add_parser("dispatch",
                        help="派发任务并阻塞等终态（派发＋等待一体，F64）",
@@ -486,93 +472,60 @@ def _parser():
 
 
 def _cutover_parsers(sub):
-    """F140 切换/导出/备份离线动词（设计 §8/§9）：数据面＝本地 SQLite 权威
-    （经 agorad.cutover），不连服务不触网络——与 HTTP 谓词共用退出码契约。"""
+    """F140/F218 切换/导出/备份离线动词（设计 §8/§9）：数据面＝本地
+    GitStore canonical journal 权威（agorad.gitcutover），不连服务不触
+    网络——与 HTTP 谓词共用退出码契约。"""
     epilog = ("退出码：0＝成功（stdout＝JSON 机读报告）\n"
               "1＝可恢复失败（stderr＝结构化 error{code,message}：体检门拒/"
-              "迁移中止/库缺席等，处置后可重试）\n"
+              "库缺席等，处置后可重试）\n"
               "2＝异常（用法错/不可回退互换失败/未预期异常）")
     fmt = argparse.RawDescriptionHelpFormatter
     x = sub.add_parser(
-        "export", help="从 SQLite 权威全量重建派生物（messages/events/ledger）",
+        "export", help="从 GitStore 权威全量重建派生物（messages/events/ledger）",
         description="§8 派生导出：state/messages/*.md（补零文件名＋v2 兼容"
                     " frontmatter＋body 字节）＋events.jsonl（按 seq）＋"
-                    "state/ledger.json（记账快照 canonical JSON）——全部从"
-                    " SQLite 权威派生，删件重跑即修复，库外孤儿件清扫。"
-                    "--backend git＝自 GitStore 权威重建（零 SQLite 件）。",
+                    "state/ledger.json（记账快照 canonical JSON）——全部自"
+                    " canonical journal 权威派生，删件重跑即修复，库外孤儿件"
+                    "清扫，journal 零触碰。",
         epilog=epilog, formatter_class=fmt)
     x.add_argument("--home", help="AGORA_HOME（缺省 $AGORA_HOME/指针/缺省 plaza）")
     x.add_argument("--out", help="导出根目录（缺省＝home 本位重建）")
-    x.add_argument("--backend", choices=("sqlite", "git"), default="sqlite",
-                   help="记账后端（缺省 sqlite；git 需 canonical journal"
-                        "（state/journal.git）在位——migrate --backend git"
-                        " --apply 产物）")
     x.set_defaults(fn=run_export)
     b = sub.add_parser(
-        "backup", help="SQLite backup API 一致性热备（凭据不入备份件）",
-        description="一致性热备（断言3）：backup API 快照→credentials 清扫"
-                    "（牌可重签，token 字节不驻备份暗面）→integrity/"
-                    "foreign_key 体检→0600 落盘；从备份恢复的库可读且"
-                    " 记账计数与源一致（凭据除外——不入备份件）。"
-                    "--backend git＝canonical journal bundle（refs/agora/"
-                    "journal 可达对象自包含包，校验过后原子落位）。",
+        "backup", help="canonical journal bundle 一致性热备（凭据不入备份件）",
+        description="一致性热备（断言3）：canonical journal bundle（refs/"
+                    "agora/journal 可达对象自包含包）→git bundle verify 校验"
+                    "＋head 对账→0600 原子落位（明文牌不进任何 canonical"
+                    " 对象；失败/未过校验零目的地件零残件）。",
         epilog=epilog, formatter_class=fmt)
     b.add_argument("--home", help="AGORA_HOME（缺省 $AGORA_HOME/指针/缺省 plaza）")
     b.add_argument("--out", required=True, help="备份件路径（拒覆写已存在件）")
-    b.add_argument("--backend", choices=("sqlite", "git"), default="sqlite",
-                   help="记账后端（缺省 sqlite 热备；git＝journal bundle，"
-                        "需 canonical journal（state/journal.git）在位）")
     b.set_defaults(fn=run_backup)
-    m = sub.add_parser(
-        "migrate", help="v2 home→v3 home 一次性迁移（T11 迁移器集成）",
-        description="集成 T11 迁移器（断言4）：dry-run（缺省）＝探针临时目录"
-                    "全流程验证后产报告，source/target 零写入；--apply＝建"
-                    "目标 home（报告落 state/migration-report.json，重跑幂等）。"
-                    "源目录全程只读。",
-        epilog=epilog, formatter_class=fmt)
-    m.add_argument("--source", required=True, help="v2 旧 home 目录（只读）")
-    m.add_argument("--target", required=True, help="v3 新 home 目录")
-    m.add_argument("--apply", action="store_true",
-                   help="实迁（缺省 dry-run 只产报告）")
-    m.add_argument("--report", metavar="PATH",
-                   help="报告 JSON 落盘位（缺省仅 stdout）")
-    m.add_argument("--backend", choices=("sqlite", "git"), default="sqlite",
-                   help="目标记账后端（缺省 sqlite＝agora.db；git＝"
-                        "state/journal.git，切换须另备 .home-complete 标记）")
-    m.set_defaults(fn=run_migrate)
     s = sub.add_parser(
-        "switch", help="切换：完整性门→WAL 收卷→同级目录两步互换",
-        description="切换流程（断言5，§9）：完整性门（integrity/FK/最小冒烟）"
-                    "不过即拒互换零动作；过门后 wal_checkpoint(TRUNCATE)＋"
-                    "关闭全部连接（无 -wal/-shm 残留）→同级两步 rename 互换"
-                    "——旧 home 驻 <old>.swapped（rollback 对端）。"
-                    "--backend git＝重放完整性门＋切换清单（state/"
-                    "switch-manifest.json，rollback 防丢锚点）。",
+        "switch", help="切换：重放完整性门→切换清单→同级目录两步互换",
+        description="切换流程（断言5，§9）：完整性门（canonical 重放校验/"
+                    "对象损毁/缺活 secret＝零动作拒）→冒烟（任务面整读＋"
+                    "head/tx 计数）→切换清单（state/switch-manifest.json，"
+                    "rollback 防丢锚点）→同级两步 rename 互换——旧 home 驻"
+                    " <old>.swapped（rollback 对端）。Req: F218——迁移路径"
+                    "已删，新 home 完整性由人工确认后自落 .home-complete 标记。",
         epilog=epilog, formatter_class=fmt)
     s.add_argument("--old", required=True, metavar="PATH",
                    help="现行 home 目录（切换后被挪至 <old>.swapped）")
     s.add_argument("--new", required=True, metavar="PATH",
-                   help="迁移完成的 v3 home（须与 --old 同级）")
-    s.add_argument("--backend", choices=("sqlite", "git"), default="sqlite",
-                   help="切换目标后端（缺省 sqlite；git 需 canonical "
-                        "journal（state/journal.git）在位＋.home-complete "
-                        "完成标记）")
+                   help="切换目标 home（须与 --old 同级）")
     s.set_defaults(fn=run_switch)
     r = sub.add_parser(
-        "rollback", help="互换回旧 home（v3 新写入随 v3 目录走，不回灌旧侧）",
-        description="回滚（断言6，§9）：switch 的逆互换——v3 home 归位原名、"
-                    "旧 home 回原名。切换后产生的 v3 新写入随 v3 目录离开，"
-                    "旧侧（v2 结构）零沾染；回滚后 v2 侧按原结构可启动。"
-                    "--backend git＝先对切换清单验 journal 未前移（业务 "
-                    "tx 已在＝拒，防丢写），再互换。",
+        "rollback", help="互换回旧 home（新写入随 git home 走，不回灌旧侧）",
+        description="回滚（断言6，§9）：switch 的逆互换——git home 归位原名、"
+                    "旧 home 回原名。切换后产生的业务写入随 git home 目录"
+                    "离开，旧侧零沾染；先对切换清单验 journal 未前移（业务"
+                    " tx 已在＝拒，防丢写），再互换。",
         epilog=epilog, formatter_class=fmt)
     r.add_argument("--old", required=True, metavar="PATH",
-                   help="切换后现行位（原 v2 home 名）")
+                   help="切换后现行位（原 home 名）")
     r.add_argument("--new", required=True, metavar="PATH",
-                   help="v3 home 原名位（须为空，让位于回迁）")
-    r.add_argument("--backend", choices=("sqlite", "git"), default="sqlite",
-                   help="回滚侧后端（缺省 sqlite；git 需切换清单 state/"
-                        "switch-manifest.json 在位且 journal 未前移）")
+                   help="git home 原名位（须为空，让位于回迁）")
     r.set_defaults(fn=run_rollback)
 
 

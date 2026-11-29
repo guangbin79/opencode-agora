@@ -83,17 +83,19 @@ agora-install
 
 ```text
 人 ──▶ 主会话（skills: agora-dispatch / agora-dispatch-gate / agora-ops）
-           │  MCP（16 工具）
+           │  MCP（24 工具）
            ▼
       agorad — localhost 上的 Python stdlib 服务
-      状态权威 · verify 门 · 自动合并 · 消息路由 · 崩溃恢复 · 审计
+      状态权威（git journal） · verify 门 · 自动合并 · 消息路由 · 崩溃恢复 · 审计
            │
       各任务 git worktree（强制隔离；worker＝opencode 本机会话或 dsh/pi 容器）
 ```
 
 任务生命周期：`创建 → 派发 → worker 干活 → verify（服务真跑）→ 自动合并（ff-only）→ 关闭`
 
-装好后，你的会话获得三个 skill（agora-dispatch / agora-dispatch-gate / agora-ops）与 16 个 MCP 工具。没有后台规划器：与你对话的模型**就是**编排者——建单、`after:` 链、取消、失控应答，全部是模型基于对话上下文的实时决策。agorad 只做状态权威：verify 执行者、合并门、消息路由、审计账本。
+账本栈：agorad 恒跑 v3+git 唯一后端——只追加的 git journal（`state/journal.git`）是唯一权威，派生平铺视图（`state/view/`）供人/脚本直读；无 JSONL、无 SQLite 账本。从 v2 时代升级＝全新 `AGORA_HOME` 从头开始（有意不做数据迁移——仓史的 `v2-final` tag 保留旧差分基线）。
+
+装好后，你的会话获得三个 skill（agora-dispatch / agora-dispatch-gate / agora-ops）与 24 个 MCP 工具。没有后台规划器：与你对话的模型**就是**编排者——建单、`after:` 链、取消、失控应答，全部是模型基于对话上下文的实时决策。agorad 只做状态权威：verify 执行者、合并门、消息路由、审计账本。
 
 `$AGORA_HOME/wiki/` 下的 wiki 页（`tasks/` 服务独占前缀之外）经 `wiki_write`/`wiki_read` 开放。缺省写＝整页覆写；`mode:"append"`＝服务端原子追加（存储写锁内读-拼-写，原文无尾换行先补 `\n`）；`wiki_read` 返回页文本与 `hash`（sha256）——作 `expected_hash` 回传即得 CAS 防覆写：不匹配 409 拒写并回实况哈希，页面零改动（F180）。客户端「整页读→拼→写回」竞态（F106 事故形态）由服务端收口。
 
@@ -144,7 +146,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 - **角色分权**——root / dispatcher / worker 会话牌；worker 只能取消或登记自己子任务的 verify，不能管理父任务／他人任务或看板
 - **root 牌只属 daemon 身份**——签发目标恒为常量 `sid="root"`，永不落到客户端会话 sid；root 牌携 `X-Agora-Sid` 的调用零改绑：活会话只更新 `main_sid`，任务归属改记真实调用会话 sid（链边按记录值判定）。存量「root 牌落会话 sid」的账本条目由启动维护一次性归位 `sid="root"`（旧 sid 入血统留痕，幂等，worker 在飞牌不动）；启动审计保留作残留看门——只计数不撤销（root 牌常是唯一治理凭据）
 - **崩溃恢复**——任意时刻 `kill -9`；只追加状态＋worker 重启后凭原凭据重注入续跑
-- **实时问责**——失控实时拍主会话；每次状态变更落只追加 JSONL 审计；健康巡检兜底 dispatcher 死亡
+- **实时问责**——失控实时拍主会话；每次状态变更落只追加 git journal 审计；健康巡检兜底 dispatcher 死亡
 - **同仓 peer 协同**——repo_board：同仓在飞任务摘要＋类型化留言（认领/此路不通/确认）＋认领撞车回执——同仓并行 worker 经账本协同、不互读上下文（F172/F173）
 - **兼容 PR 工作流**——`task_create(target_branch="feature/x")` 合并进特性分支而非 main
 - **req 编号服务端发放**——`task_create(req_id="F34")` 登记发放并查重（种子扫 `docs/reqs/`，重复发放拒绝）。服务端分配＝权威号源，worker 从任务页取号；不阻止绕过（先例约束，非闸）
@@ -159,7 +161,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 | "测试过了"的含义 | agent 自己说 | agent 自己说 | 服务亲自跑过命令 |
 | 跨仓依赖 | 手动排序 | 有 | `after:` 链，无关仓并行 |
 | 合并 | 手动 | 视实现 | 双闸绿才自动 |
-| 审计链 | 无 | 部分 | 只追加 JSONL，每次状态变更 |
+| 审计链 | 无 | 部分 | 只追加 git journal，每次状态变更 |
 | 安装足迹 | — | 重运行时 | python3 stdlib＋git＋bun |
 
 ## 配置

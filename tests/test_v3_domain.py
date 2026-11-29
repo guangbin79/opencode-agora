@@ -11,7 +11,6 @@ import inspect
 import unittest
 
 from agorad import domain
-from agorad.core import state as v2state
 
 POLICY = domain.DeliveryPolicy()
 ALL_TASK_STATES = sorted(domain.TASK_LEGAL)
@@ -99,12 +98,8 @@ class TestEntities(unittest.TestCase):
 
 
 class TestTaskStateMachine(unittest.TestCase):
-    """断言②：v2 LEGAL 全量移植。"""
-
-    def test_matrix_equals_v2(self):
-        self.assertEqual(
-            {k: set(v) for k, v in domain.TASK_LEGAL.items()},
-            {k: set(v) for k, v in v2state.LEGAL.items()})
+    """断言②：状态机迁移矩阵（Req: F218——v2 LEGAL 全量移植已完成并冻结，
+    v2 交叉对照半面随 v2 删，矩阵本体以本类全量断言锁定）。"""
 
     def test_every_legal_transition_passes(self):
         for frm, targets in domain.TASK_LEGAL.items():
