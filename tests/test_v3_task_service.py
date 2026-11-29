@@ -732,6 +732,23 @@ class TestCancelBusy(_Base):  # 断言14：Req: F212（F28 防误杀忙碌闸＋
         self.assertEqual(len([m for m in self.storage.messages_for_sid(
             "ses-w9") if m.kind == "cancel"]), 1)
 
+    def test_cancel_without_messaging_none_safe(self):  # 评审环 R1：None 守卫
+        """messaging=None 构造（Notifier 可选面）取消不崩：迁移/撤牌/回收
+        照常，消息面静默缺席（worker/dispatcher 通知双分支均带 None 守卫）。"""
+        bare = TaskService(self.storage, self.gitx, self.oc, messaging=None,
+                           home=str(self.home.path), clock=self.clock)
+        tid = self.seed("ag-b10", state="dispatched", worker_sid="ses-w9",
+                        env_dir="/tmp/envs/ag-b10")
+        with self.storage.uow():
+            self.storage.put_credential(Credential(
+                sid="ses-w9", token="t", task_id=tid))
+        self.assertEqual(bare.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})
+        self.assertEqual(self.storage.get_task(tid).state, "cancelled")
+        self.assertIsNone(self.storage.get_credential("ses-w9"))  # 撤牌照常
+        self.assertIn(f"/tmp/envs/ag-b10", self.gitx.removed)  # 回收照常
+
+
 
 class TestTaskWait(_Base):  # 断言8
     def test_only_running_and_role_gates(self):

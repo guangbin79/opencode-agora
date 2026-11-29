@@ -785,7 +785,7 @@ class TaskService:
                         body=f"task {tid} cancelled by {sid}",
                         dedup_key=f"cancel_notify:{tid}")
                     msgs.append(wmsg)
-                if task.dispatcher_sid:
+                if self._msg is not None and task.dispatcher_sid:
                     dmsg, _ = self._msg.record(
                         ts_ms=now, from_sid=sid,
                         to_sid=task.dispatcher_sid, task_id=tid, kind="result",
