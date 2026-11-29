@@ -162,13 +162,17 @@ class TestLayering(unittest.TestCase):
                     may_import=["agorad.domain", "agorad.gitstore",
                                 "agorad.cutover"])
 
+    def test_v3_ledger_history_layer(self):  # Req: F227——时序面仅 stdlib＋cutover＋gitstore（git 只读派生面经注入 GitStore——零 git 子进程、journal 目录字面量圈禁 gitstore）
+        assert_only("agorad/ledger_history.py",
+                    may_import=["agorad.cutover", "agorad.gitstore"])
+
     def test_git_subprocess_confined_to_gitstore(self):  # Req: F147——journal git 子进程圈禁 gitstore：journal.git 字样全 agorad 唯一落点；v3 应用层（含服务/装配/传输）零 git 子进程自起（业务 git 归 access/gitx 注入与 v2 main.py/access，不在本守卫面）
         v3_modules = {
             "contracts.py", "domain.py", "messaging.py",
             "tasksvc.py", "timersvc.py", "approvalsvc.py", "gateverify.py",
             "gatedelivery.py", "authsvc.py", "healthsvc.py",
             "cutover.py", "adapter.py", "compose.py", "serverv3.py",
-            "ledger_view.py"}  # Req: F215——视图属 v3 应用层（git 只经注入 store）
+            "ledger_view.py", "ledger_history.py"}  # Req: F215——视图属 v3 应用层（git 只经注入 store）；Req: F227——时序面同款（git 只读派生面经 GitStore）
         for py in sorted((ROOT / "agorad").rglob("*.py")):
             text = py.read_text(encoding="utf-8")
             rel = str(py.relative_to(ROOT))

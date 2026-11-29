@@ -14,6 +14,8 @@ F140 离线动词（export/backup/switch/rollback）：v3 切换/导出/备份�
 共用面＋agorad.gitcutover 延迟导入），不连服务不触网络；退出码与 HTTP
 谓词同契约（0 成功/1 可恢复/2 异常）。Req: F218——v2 源读取半面（migrate
 动词＋--backend 旗）随 v2/SQLite 栈删除：无数据迁移路径，恒 git 后端。
+F227 ledger 时序面（log/diff）：任务对象版本时间线/字段级 diff——同
+家族只读动词（agorad.ledger_history 延迟导入，文本行输出）。
 取数照抄 board_tui.py 形态：
 $AGORA_HOME/.agora/{root.token,service.json}，零直读状态文件、零格式逆向。
 非 MCP agora sleep（那是 agent 回合内本地睡眠，两者不互替）。
@@ -336,12 +338,13 @@ def _home_from(a=None):
             or _pointer_home() or str(Path.home() / ".agents-agora-plaza"))
 
 
-def _offline(a, build):
+def _offline(a, build, render=None):
     """F140 离线动词公共壳：载荷位 sys.path 引导（<home>/.agora＝install.sh
     随装 agorad 处）＋延迟导入——在线动词保持纯 stdlib（~/.local/bin 独立
     拷贝可运行，tests/test_install.sh 锚）；引导仅在当前环境无 agorad 时
     生效（不遮蔽既有解析位）；CutoverError＝结构化 stderr（code/message）
-    ＋1（可恢复）/2（终局）；未预期异常归 main exit 2。"""
+    ＋1（可恢复）/2（终局）；未预期异常归 main exit 2。render 缺省＝JSON
+    报告打印（F227 ledger 时序面传文本行 render——壳零分叉）。"""
     try:
         from agorad.cutover import CutoverError  # 已可达即用（勿让载荷遮蔽）
     except ImportError:
@@ -349,7 +352,7 @@ def _offline(a, build):
         sys.path.insert(0, str(payload))
         from agorad.cutover import CutoverError
     try:
-        print(json.dumps(build(), ensure_ascii=False))
+        (render or (lambda r: print(json.dumps(r, ensure_ascii=False))))(build())
         return 0
     except CutoverError as e:
         print(json.dumps({"error": {"code": e.code, "message": e.message}},
@@ -386,6 +389,18 @@ def run_rollback(a):
     def go():
         return _backend_mod().rollback(a.old, a.new)
     return _offline(a, go)
+
+
+def run_ledger(a):
+    """F227 时序面（log/diff）：F140 离线动词家族——只读 git plumbing、
+    零服务依赖；输出＝时间线/统一 diff 文本行（agent 可 grep，非 JSON 报告）。"""
+    def go():
+        import importlib
+        mod = importlib.import_module("agorad.ledger_history")
+        if a.verb == "log":
+            return mod.ledger_log(_home_from(a), a.task_id, raw=a.raw)
+        return mod.ledger_diff(_home_from(a), a.task_id, a.v_old, a.v_new)
+    return _offline(a, go, render=lambda text: print(text, end=""))
 
 
 def _parser():
@@ -468,7 +483,52 @@ def _parser():
                     help="任务 id（ag-xxxxxx 或历史 task-/gt-xxxxxx）")
     rv.set_defaults(fn=run_reverify)
     _cutover_parsers(sub)
+    _ledger_parsers(sub)
     return ap
+
+
+def _ledger_parsers(sub):
+    """F227 时序面（log/diff）：只读 git plumbing（gitstore 白名单谓词）、
+    零服务依赖、零 UoW 写——F140 离线动词家族形态（文本行输出）。"""
+    fmt = argparse.RawDescriptionHelpFormatter
+    epilog = ("退出码：0＝成功（stdout＝时间线/统一 diff 文本，agent 可 grep）\n"
+              "1＝可恢复（stderr＝结构化 error{code,message}：任务不存在/版本族"
+              "缺席/journal 缺席等，处置后可重试）\n"
+              "2＝异常（用法错/非 canonical 账本/未预期异常）")
+    lg = sub.add_parser(
+        "ledger", help="任务时序面：log 时间线/diff 版本 diff（只读，F227）",
+        description="GitStore canonical journal 历史的 agent 化薄包装"
+                    "（F227）：任务对象版本时间线与版本间字段级 diff——"
+                    "现状走 view/ 平铺树（F215 cat/grep），过程（时间线/"
+                    "字段归因）走本面；journal 只读打开（缺席零建库）。",
+        epilog=epilog, formatter_class=fmt)
+    v = lg.add_subparsers(dest="verb", required=True, metavar="verb")
+    l = v.add_parser(
+        "log", help="任务版本时间线（每行 tx/时间/变更字段摘要）",
+        description="id→桶寻径→历史链回走→时间线（旧→新）：每行＝"
+                    "tx=序号 ISO时间 v版本 fields=字段名级摘要"
+                    "（+新增/-删除/~变值，顶层键名字典序）；建单行＝全字段"
+                    "新增。已知成本＝O(任务创建以来 commit 数) 线性回走。",
+        epilog=epilog, formatter_class=fmt)
+    l.add_argument("task_id", metavar="task-id",
+                   help="任务 id（ag-xxxxxx 或历史 task-/gt-xxxxxx）")
+    l.add_argument("--raw", action="store_true",
+                   help="每行附相邻版本全量 unified diff（首版基线记 v0）")
+    l.add_argument("--home", help="AGORA_HOME（缺省 $AGORA_HOME/指针/缺省 plaza）")
+    l.set_defaults(fn=run_ledger)
+    d = v.add_parser(
+        "diff", help="版本间字段级 diff（缺省最新版 vs 前一版）",
+        description="两版本 data 面统一 diff（键字典序稳定形）：缺省＝"
+                    "最新版 vs 前一版；显式 v-old v-new 成对指定则按指定。",
+        epilog=epilog, formatter_class=fmt)
+    d.add_argument("task_id", metavar="task-id",
+                   help="任务 id（ag-xxxxxx 或历史 task-/gt-xxxxxx）")
+    d.add_argument("v_old", nargs="?", type=int, metavar="v-old",
+                   help="旧版本号（与 v-new 成对给出；缺省＝最新版的前一版）")
+    d.add_argument("v_new", nargs="?", type=int, metavar="v-new",
+                   help="新版本号（与 v-old 成对给出；缺省＝最新版）")
+    d.add_argument("--home", help="AGORA_HOME（缺省 $AGORA_HOME/指针/缺省 plaza）")
+    d.set_defaults(fn=run_ledger)
 
 
 def _cutover_parsers(sub):

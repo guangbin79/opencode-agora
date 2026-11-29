@@ -1466,6 +1466,38 @@ class GitStore:
             return None
         return int(tx.group(1)), int(stamp.group(1))
 
+    def commit_parent(self, sha):
+        """commit → 首父 sha（首笔＝None）（Req: F227 时序面历史链步进，
+        只读）；缺席/非 commit＝None（commit_tx_stamp 同口径，不 fail-closed）。"""
+        rc, out, _ = self._git(("cat-file", "commit", sha), check=False)
+        if rc != 0:
+            return None
+        m = re.search(r"^parent ([0-9a-f]{40})$",
+                      out.decode("utf-8", "replace"), re.MULTILINE)
+        return m.group(1) if m else None
+
+    def tree_dir(self, commitish, path):
+        """ls-tree 单目录投影：path→blob sha（Req: F227 时序面逐 commit 清点
+        对象版本目录——路径缺席＝空 dict；verb 白名单零新增）。path 尾斜杠
+        归一（缺则补——无尾斜杠 ls-tree 返回目录自身 tree 条目而非内容，
+        契约恒「目录内容」）。不可解析 raise StorageError（tree_paths 同口径）。"""
+        if path and not path.endswith("/"):
+            path += "/"
+        rc, out, err = self._git(("ls-tree", "-z", commitish, path),
+                                 check=False)
+        if rc != 0:
+            raise StorageError(
+                f"git ls-tree rc={rc}: "
+                f"{err.decode('utf-8', 'replace').strip()}")
+        entries = {}
+        for chunk in out.split(b"\x00"):
+            if not chunk:
+                continue
+            meta, _, full = chunk.partition(b"\t")
+            entries[full.decode("utf-8", "surrogateescape")] = (
+                meta.split()[2].decode())
+        return entries
+
     # ---- canonical journal bundle（Req: F157——离线备份打包/校验面）----
 
     def bundle_journal(self, dest):
