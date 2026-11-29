@@ -51,6 +51,9 @@ _REQ_DOC = pathlib.Path("docs") / "reqs" / "opencode-agora.md"
 _REQ_ENTRIES = pathlib.Path("docs") / "reqs" / "entries"  # Req: F193
 _REQ_ID_RE = re.compile(r"F[0-9]+")
 _REQ_NUM_RE = re.compile(r"F(\d+)")
+# Req: F223 终闸 C 册判例：worker_sid 经 bind_worker 自证头可投毒成任意
+# 可打印串——进程扫帚的击杀模式锚定 oc sid 形态（ses_/ses- 前缀），非形态零击杀
+_KILL_SID_RE = re.compile(r"ses[-_][0-9A-Za-z]+")
 _MODEL_RE = re.compile(r"[\w.-]+/[\w.-]+")
 SEEN_WINDOW_MS = 5000  # §3 last_seen 批量持久窗
 
@@ -1470,7 +1473,35 @@ class TaskService:
         变量值恰等于 worker_sid——子串/嵌入不算，防误伤）→进程树深度降序
         SIGTERM（叶子先死＝vi/git 事务面安全中止，F213 判例：先杀编辑器；
         env 继承使子孙全数在匹配集内）。回 SIGTERM 达成数；扫描-击杀窗内
-        自死（ESRCH）幂等跳过不计数。"""
+        自死/他 uid 复用（ESRCH/EPERM）幂等跳过不计数。
+        形态闸（终闸 C 册判例）：worker_sid 经 bind_worker 自证头可投毒
+        （"1" 类通行 _check_name）——击杀模式锚定 oc sid 形态，非形态零击杀。"""
+        if not _KILL_SID_RE.fullmatch(worker_sid):
+            return 0  # 投毒/非 sid 形态：击杀面收零（oc 终止面自幂等无害）
+        matched = self._matched_worker_pids(worker_sid)
+        if not matched:
+            return 0
+        want = worker_sid.encode()
+        depths = {pid: self._proc_depth(pid) for pid in matched}
+        killed = 0
+        for pid in sorted(matched, key=lambda p: depths[p], reverse=True):
+            try:
+                # 击杀前重验（终闸 B/C 册＋ocr：扫描-击杀窗 pid 自死被同 uid
+                # 新进程复用＝误伤无辜——重读 environ 精确值复核收窄窗）
+                raw = pathlib.Path(f"/proc/{pid}/environ").read_bytes()
+                if not any(kv.partition(b"=")[2] == want
+                           for kv in raw.split(b"\0")):
+                    continue  # 复用成他进程：不杀
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                continue  # ESRCH 自死/EPERM 他 uid/读败＝跳过不弃全树
+            killed += 1
+        return killed
+
+    def _matched_worker_pids(self, worker_sid):
+        """精确值匹配探针（只读不杀）：environ 任一变量值恰等于
+        worker_sid 的 pid 列表。扫帚的匹配面；测试稳定性轮询复用
+        （树 spawn 的 fork/execve 竞窗——终闸 A/B 册 flaky 判例）。"""
         me, want = os.getpid(), worker_sid.encode()
         matched = []
         for ent in os.listdir("/proc"):
@@ -1487,17 +1518,7 @@ class TaskService:
                 if sep and val == want:
                     matched.append(int(ent))
                     break
-        if not matched:
-            return 0
-        depths = {pid: self._proc_depth(pid) for pid in matched}
-        killed = 0
-        for pid in sorted(matched, key=lambda p: depths[p], reverse=True):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                continue
-            killed += 1
-        return killed
+        return matched
 
     @staticmethod
     def _proc_depth(pid):

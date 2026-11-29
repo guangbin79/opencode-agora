@@ -23,6 +23,7 @@ import os
 import signal
 import stat
 import subprocess
+import time
 import unittest
 
 from agorad import adapter
@@ -862,7 +863,7 @@ class TestWorkerHarvest(_Base):  # Req: F223 断言14
     def test_real_sweep_exact_value_match_kills_only_matched(self):
         """真扫帚（不桩）：/proc environ 按精确值匹配＋SIGTERM 收割；
         子串嵌入/无关进程不误伤（同机多任务常态——误伤即事故）。"""
-        sid = "ses-sweep-real"
+        sid = "ses-sweepreal"
         env = dict(os.environ, OPENCODE_SESSION_ID=sid)
         victim = subprocess.Popen(["sleep", "300"], env=env)
         near = subprocess.Popen(  # sid 仅作子串嵌入另一变量值＝不匹配
@@ -883,20 +884,42 @@ class TestWorkerHarvest(_Base):  # Req: F223 断言14
                 victim.wait()
 
     def test_real_sweep_kills_matched_tree(self):
-        """真扫帚：父子两进程（env 继承）全树收割——sh fork 后台 sleep 再
-        exec sleep（Popen 返回即 fork 已完成，无竞态）。"""
-        sid = "ses-sweep-tree"
+        """真扫帚：父子两进程（env 继承）全树收割。sh 先 fork 后台 sleep
+        再 exec sleep——Popen 返回仅锚 sh 自身 execve，后台子未定：轮询
+        匹配探针至树稳定再扫（终闸 A/B 册竞窗 flaky 判例）。"""
+        sid = "ses-sweeptree"
         env = dict(os.environ, OPENCODE_SESSION_ID=sid)
         parent = subprocess.Popen(
             ["/bin/sh", "-c", "sleep 300 & exec sleep 300"], env=env)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if len(self.svc._matched_worker_pids(sid)) >= 2:
+                break
+            time.sleep(0.05)
         try:
             self.assertEqual(self.svc._sweep_worker_procs(sid), 2)  # 全树
             parent.wait(timeout=3)  # 父被 TERM（存活即炸）
             self.assertEqual(parent.poll(), -signal.SIGTERM)
         finally:
+            for pid in self.svc._matched_worker_pids(sid):  # 漏杀者按 pid 清
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
             if parent.poll() is None:
                 parent.kill()
                 parent.wait()
+
+    def test_sweep_non_sid_shape_zero_kills(self):
+        """形态闸（终闸 C 册判例）：bind_worker 自证头可把 worker_sid 投毒
+        成 "1" 类通行值——非 oc sid 形态零击杀，同 uid 环境值恰 "1" 的
+        无关进程不误伤（本机常态百余个命中，误伤即事故）。"""
+        poisoned = subprocess.Popen(  # env 值恰为 "1" 的无关进程在飞
+            ["sleep", "300"], env=dict(os.environ, OPENCODE_SESSION_ID="1"))
+        try:
+            self.assertEqual(self.svc._sweep_worker_procs("1"), 0)
+            self.assertIsNone(poisoned.poll())  # 形态闸内零误伤
+        finally:
+            poisoned.kill()
+            poisoned.wait()
 
 
 
