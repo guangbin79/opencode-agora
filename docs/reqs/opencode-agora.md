@@ -248,6 +248,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F211 v3 切换 1.4：F57 usage 经济投影平移（2026-11-29，ag-85489f） → entries/F211.md
 - F212 v3 切换 1.5：小项收口＋F99/F123 卫生搬家（2026-11-29，ag-63bb85） → entries/F212.md
 - F215 v3 切换附加：派生平铺视图 view/（增量毫秒级，2026-11-29，ag-9410f3） → entries/F215.md
+- F217 dsh/pi 记忆拦截位探针（2026-11-29，ag-bfa9a0） → entries/F217.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
 - ag-6099ba 并发附牌单飞——cred 拉取在途共享，灭空窗无牌拒（2026-11-05，ag-fc5db0 丢投实证根修） → entries/ag-6099ba.md
 - ag-830b1b gate verify 输出管道解码加固——errors=replace（2026-11-02，ag-fa17e4 三轮门崩根因收编） → entries/ag-830b1b.md
