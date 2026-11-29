@@ -22,7 +22,7 @@ agora:   └─ spawns a worker in an isolated git worktree
 You:    "How's it going?"   →   board: ✅ merged
 ```
 
-Ledger stack: agorad runs the v3 git-only backend — an append-only git journal (`state/journal.git`) is the single authority, with a derived flat view (`state/view/`) for humans and scripts; there is no JSONL or SQLite ledger. Upgrading from the v2-era stack starts a fresh `AGORA_HOME` (no data migration by design — the `v2-final` tag in the repo history preserves the old differential baseline).
+Ledger stack: agorad runs the v3 git-only backend — an append-only git journal (`state/journal.git`) is the single authority, with a derived flat view (`$AGORA_HOME/view/`) for humans and scripts; there is no JSONL or SQLite ledger. Upgrading from the v2-era stack starts a fresh `AGORA_HOME` (no data migration by design — the `v2-final` tag in the repo history preserves the old differential baseline).
 
 The difference in one line: **the LLM holds the steering wheel; the machine holds the brakes.** Orchestration — what to run, in what order, when to replan — stays in your conversation, so mid-flight intent (*"now apply the same fix to repoB and repoC"*) becomes a new schedule on the spot. And agents don't grade their own homework here: the verify command runs under the service, not the worker — green means the tests actually passed on the exact commit being merged.
 
@@ -178,6 +178,7 @@ Deployment note: the plugin and service payloads are copies — after upgrading 
 | `AGORA_QUICK_MAX_FILES` | `3` | Quick-task envelope: cumulative changed-files cap, measured mechanically before verify; over the cap the task fails like a verify red |
 | `AGORA_QUICK_MAX_LINES` | `30` | Quick-task envelope: cumulative added+deleted lines cap, same red path |
 | `AGORA_GATE_ARTIFACT_KEEP` | `50` | Gate execution artifacts kept per task (newest N dirs under `$AGORA_HOME/state/gate-artifacts/<task>/`); positive integer, bad values fail fast |
+| `AGORA_GATE_MAX_CONCURRENT` | `1` | Gate parallelism knob (F112/F116): max number of different repos whose gate runs may proceed simultaneously — positive integer, bad values fail fast at startup; same-repo runs are always serialized (not configurable), the knob only widens cross-repo parallelism |
 | `AGORA_VERIFY_INFRA_GRACE` | `1800` | Grace window (seconds) for a signal-failure task parked in `done` (F130): if the dispatcher takes no action before it expires, the service requeues it through the gate exactly once; a second signal failure after that backstop blocks the task. Positive number, bad values fail fast |
 | `$AGORA_HOME/.agora/agorad.env` | — | Knob defaults file (`KEY=VALUE`, `#` comments); explicit process env takes precedence, survives daemon restarts |
 | `$AGORA_HOME/.agora/verify-profiles.json` | empty | Per-project verify budget profiles (F126): `{"<absolute repo root>": {"timeout": seconds, "note": "optional, ≤200 chars"}}`; priority: explicit `task_create.timeout` > profile > `AGORA_VERIFY_TIMEOUT`; invalid JSON/schema fails fast at startup (error names the path/key/field); takes effect on restart |
@@ -241,7 +242,7 @@ rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch
 
 **Does it work without a review-loop?** Verify still gates everything, but `done` needs an anchor: without one, `done` is bounced back to the worker with instructions. Implement the [open standard](docs/review-loop.md) to unlock auto-merge.
 
-**Where does my code go?** Nowhere. agorad binds to localhost, workers are local opencode sessions or your own dsh/pi docker containers, there is no telemetry, no cloud, no agora API keys. Whatever models your harnesses use, agora orchestrates them.
+**Where does my code go?** Nowhere. agorad binds to localhost, a worker is one of the three harnesses — a local opencode session on the native dispatch surface, or a dsh/pi containerized full-chain worker (BOOT → credentials → gated work → in-container commit → done; see the harness table up top); there is no telemetry, no cloud, no agora API keys. Whatever models your harnesses use, agora orchestrates them.
 
 **Platforms?** Linux (verified). macOS: the code paths are in place (the installer falls back to `nohup` where `setsid` is absent) but not yet verified on a real Mac. Windows: run inside WSL.
 

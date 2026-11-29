@@ -93,7 +93,7 @@ agora-install
 
 任务生命周期：`创建 → 派发 → worker 干活 → verify（服务真跑）→ 自动合并（ff-only）→ 关闭`
 
-账本栈：agorad 恒跑 v3+git 唯一后端——只追加的 git journal（`state/journal.git`）是唯一权威，派生平铺视图（`state/view/`）供人/脚本直读；无 JSONL、无 SQLite 账本。从 v2 时代升级＝全新 `AGORA_HOME` 从头开始（有意不做数据迁移——仓史的 `v2-final` tag 保留旧差分基线）。
+账本栈：agorad 恒跑 v3+git 唯一后端——只追加的 git journal（`state/journal.git`）是唯一权威，派生平铺视图（`$AGORA_HOME/view/`）供人/脚本直读；无 JSONL、无 SQLite 账本。从 v2 时代升级＝全新 `AGORA_HOME` 从头开始（有意不做数据迁移——仓史的 `v2-final` tag 保留旧差分基线）。
 
 装好后，你的会话获得三个 skill（agora-dispatch / agora-dispatch-gate / agora-ops）与 24 个 MCP 工具。没有后台规划器：与你对话的模型**就是**编排者——建单、`after:` 链、取消、失控应答，全部是模型基于对话上下文的实时决策。agorad 只做状态权威：verify 执行者、合并门、消息路由、审计账本。
 
@@ -177,6 +177,7 @@ mkdir -p .review-loop && printf '%s\n' "$sha" > .review-loop/.last-reviewed
 | `AGORA_QUICK_MAX_FILES` | `3` | quick 任务包络：累计改动文件数上限，verify 前机械量出、超限按 verify 红退回 |
 | `AGORA_QUICK_MAX_LINES` | `30` | quick 任务包络：累计增删行数上限，超限按 verify 红退回 worker |
 | `AGORA_GATE_ARTIFACT_KEEP` | `50` | 每任务保留的 gate 执行产物目录数（`$AGORA_HOME/state/gate-artifacts/<任务>/` 下最新 N 个）；正整数，坏值启动即拒 |
+| `AGORA_GATE_MAX_CONCURRENT` | `1` | 门并行旋钮（F112/F116）：可同时过门的异仓任务数上限——正整数，坏值启动即拒；同仓恒串行不可配，旋钮只放宽异仓并行 |
 | `AGORA_VERIFY_INFRA_GRACE` | `1800` | signal 类失败驻留 `done` 的宽限窗口秒数（F130）：到点派发方仍零动作，服务自动重排恰一次；兜底重排后再败 signal 即转 blocked。正数，坏值启动即拒 |
 | `$AGORA_HOME/.agora/agorad.env` | — | 旋钮缺省文件（`KEY=VALUE` 逐行、`#` 注释）；显式 env 优先，daemon 重启不丢 |
 | `$AGORA_HOME/.agora/verify-profiles.json` | 空 | 项目级 verify 预算画像（F126）：`{"<项目仓根绝对路径>": {"timeout": 秒, "note": "可选 ≤200 字"}}`；优先级 task_create 显式 timeout > profile > `AGORA_VERIFY_TIMEOUT`；JSON/schema 非法启动即拒（报因含路径/key/字段）；重启生效 |
@@ -240,7 +241,7 @@ rm -rf ~/.config/opencode/plugins/agora ~/.config/opencode/skills/agora-dispatch
 
 **没有 review-loop 能用吗？** verify 照跑照拦，但 `done` 需要锚：没有就拒收退回 worker 并附补建指引。实现[开放标准](docs/review-loop.md)即解锁自动合并。
 
-**我的代码会被传到哪？** 哪都不去。agorad 只绑 localhost，worker 是本地 opencode 会话或你自己的 dsh/pi docker 容器，无遥测、无云端、无需给 agora 任何 API key。各 harness 配什么模型，agora 就编排什么模型。
+**我的代码会被传到哪？** 哪都不去。agorad 只绑 localhost，worker 是三种 harness 之一——opencode 原生调度面的本机会话，或 dsh/pi 容器化全链 worker（BOOT→凭据→受闸作业→容器内提交→done，见顶部 harness 表），无遥测、无云端、无需给 agora 任何 API key。各 harness 配什么模型，agora 就编排什么模型。
 
 **平台支持？** Linux（已验证）。macOS：代码路径就绪（无 `setsid` 时安装脚本回落 nohup），尚未真机验证。Windows：请在 WSL 内使用。
 
