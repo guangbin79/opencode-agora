@@ -12,7 +12,8 @@
  * 形态：cordis overlay（-insert，与 agora-shim.ts 同款 apply(ctx)）；运行配方＝
  * run-worker.sh 同形态容器（GLM 动力＋任务 env 挂载＋AGORA_PROBE_OUT 落盘）。
  * 输出：每事件一行 JSONL（AGORA_PROBE_OUT 文件＋stderr 双落）——前 3 次全量
- * 形状、此后每 20 次一行计数、进程收尾 beforeExit 汇总量表（流式事件高频防刷屏）。
+ * 形状、此后每 20 次一行计数、进程收尾 beforeExit/exit 双钩汇总（流式事件高频
+ * 防刷屏；SIGTERM→process.exit 收尾路径靠 exit 钩——emit 全同步钩内安全）。
  * 实测铁律（首跑判据）：llm/stream 监听器必须同步返回 next()——dispatch 直接
  * yield* 监听器返回值（AsyncIterable），不解包 Promise；async handler 即报
  * 「yield* (intermediate value) is not async iterable」炸整回合。
@@ -60,19 +61,26 @@ const TICK_EVERY = 20
 const counts = new Map<string, number>()
 
 function emit(rec: Record<string, unknown>): void {
-  const line = JSON.stringify(rec)
-  process.stderr.write(`[memory-probe] ${line}\n`)
-  const out = process.env.AGORA_PROBE_OUT
-  if (out) {
-    try {
-      appendFileSync(out, line + "\n")
-    } catch {
-      /* 落盘尽力而为——stderr 已有底账 */
+  // R1/R2（评审环）：探针自身异常绝不得逃逸宿主 dispatch——emit 整体兜底
+  //（探针本职是探未知载荷面，exotic 值先于任何预期出现）。
+  try {
+    const line = JSON.stringify(rec)
+    process.stderr.write(`[memory-probe] ${line}\n`)
+    const out = process.env.AGORA_PROBE_OUT
+    if (out) {
+      try {
+        appendFileSync(out, line + "\n")
+      } catch {
+        /* 落盘尽力而为——stderr 已有底账 */
+      }
     }
+  } catch {
+    /* 序列化失败＝该行丢弃，探针不炸宿主 */
   }
 }
 
-/** 载荷形状摘要（递归深度 2；字符串截 60；数组记长度＋首元素；函数记元数）。 */
+/** 载荷形状摘要（递归深度 2；字符串截 60；数组记长度＋首元素（同样受深度帽）；
+ * bigint 转字符串（JSON.stringify 直抛 TypeError——评审环 R1）。 */
 function shapeOf(v: unknown, depth = 0): unknown {
   if (v === null) return "null"
   const t = typeof v
@@ -80,15 +88,19 @@ function shapeOf(v: unknown, depth = 0): unknown {
     const s = v as string
     return s.length > 60 ? s.slice(0, 60) + `…(${s.length}b)` : s
   }
-  if (t === "number" || t === "boolean" || t === "bigint") return v
+  if (t === "bigint") return `${v}n`
+  if (t === "number" || t === "boolean") return v
   if (t === "function") return `fn(${(v as (...a: unknown[]) => unknown).length} args)`
+  // R2（评审环）：深度帽先于数组递归——纯数组环（a[0]=a）否则无界递归栈溢出。
+  if (depth >= 2 && (Array.isArray(v) || t === "object")) {
+    return { _obj: Object.keys(v as object).slice(0, 16) }
+  }
   if (Array.isArray(v)) {
     return { _arr: v.length, _head: v.length ? shapeOf(v[0], depth + 1) : null }
   }
   if (t !== "object") return t
   const o = v as Record<string, unknown>
   const keys = Object.keys(o)
-  if (depth >= 2) return { _obj: keys.slice(0, 16) }
   // message 型对象投影 role＋content 首段（记忆适配器最关心的形状）
   if (typeof o.role === "string") {
     return {
@@ -144,17 +156,22 @@ export function apply(ctx: unknown): void {
       // waterfall 事件限流下仍必须 next() 透传（否则劫持循环语义）。
       const detailed = n <= DETAIL_FIRST || (n - DETAIL_FIRST) % TICK_EVERY === 0
       if (detailed) emit({ ts: Date.now(), ev, seq: n, args: args.map((a) => shapeOf(a)) })
-      if (!isWf) return undefined
-      // waterfall：末参＝next（无实参调用）；log-then-next 透传，绝不劫持
+      // R3（评审环）：非 wf 事件若实测带末参函数（静态 mode 误判/未知面），
+      // 同样按 next 透传——守卫对称化，绝不吞链。
       const next = args[args.length - 1]
       if (typeof next !== "function") return undefined
       const res = await (next as () => Promise<unknown>)()
-      if (detailed) emit({ ts: Date.now(), ev: `${ev}/res`, seq: n, res: shapeOf(res) })
+      if (detailed && isWf) emit({ ts: Date.now(), ev: `${ev}/res`, seq: n, res: shapeOf(res) })
       return res
     }
   }
 
-  process.on("beforeExit", () => {
+  function summary(): void {
     emit({ ev: "__summary__", counts: Object.fromEntries(counts) })
-  })
+  }
+
+  process.on("beforeExit", summary)
+  // R4（评审环）：SIGTERM/process.exit 路径 beforeExit 不触发——exit 钩补
+  //（emit 全同步，钩内安全；防孤儿 docker stop 场景丢量表）。
+  process.on("exit", summary)
 }

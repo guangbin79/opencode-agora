@@ -14,7 +14,8 @@
  * run-pi-worker.sh 同形态容器（GLM 动力＋任务 env 挂载）＋pi-shim/driver.mjs（严格
  * LF JSONL RPC 驱动）逐回合发 prompt。
  * 输出：每事件一行 JSONL（AGORA_PROBE_OUT 文件＋stderr 双落）——前 3 次全量形状、
- * 此后每 20 次一行计数、进程收尾 beforeExit 汇总量表（message_update 流式高频防刷屏）。
+ * 此后每 20 次一行计数、进程收尾 beforeExit/exit 双钩汇总（message_update 流式
+ * 高频防刷屏；driver SIGTERM→process.exit 收尾靠 exit 钩——emit 全同步钩内安全）。
  */
 import { appendFileSync } from "node:fs"
 
@@ -55,19 +56,26 @@ const TICK_EVERY = 20
 const counts = new Map<string, number>()
 
 function emit(rec: Record<string, unknown>): void {
-  const line = JSON.stringify(rec)
-  process.stderr.write(`[memory-probe] ${line}\n`)
-  const out = process.env.AGORA_PROBE_OUT
-  if (out) {
-    try {
-      appendFileSync(out, line + "\n")
-    } catch {
-      /* 落盘尽力而为——stderr 已有底账 */
+  // R1/R2（评审环）：探针自身异常绝不得逃逸宿主 dispatch——emit 整体兜底
+  //（探针本职是探未知载荷面，exotic 值先于任何预期出现）。
+  try {
+    const line = JSON.stringify(rec)
+    process.stderr.write(`[memory-probe] ${line}\n`)
+    const out = process.env.AGORA_PROBE_OUT
+    if (out) {
+      try {
+        appendFileSync(out, line + "\n")
+      } catch {
+        /* 落盘尽力而为——stderr 已有底账 */
+      }
     }
+  } catch {
+    /* 序列化失败＝该行丢弃，探针不炸宿主 */
   }
 }
 
-/** 载荷形状摘要（与 dsh 探针同款：深度 2、字符串截 60、数组记长度＋首元素）。 */
+/** 载荷形状摘要（与 dsh 探针同款：深度 2、字符串截 60、数组记长度＋首元素（同样
+ * 受深度帽）；bigint 转字符串（JSON.stringify 直抛 TypeError——评审环 R1）。 */
 function shapeOf(v: unknown, depth = 0): unknown {
   if (v === null) return "null"
   const t = typeof v
@@ -75,15 +83,19 @@ function shapeOf(v: unknown, depth = 0): unknown {
     const s = v as string
     return s.length > 60 ? s.slice(0, 60) + `…(${s.length}b)` : s
   }
-  if (t === "number" || t === "boolean" || t === "bigint") return v
+  if (t === "bigint") return `${v}n`
+  if (t === "number" || t === "boolean") return v
   if (t === "function") return `fn(${(v as (...a: unknown[]) => unknown).length} args)`
+  // R2（评审环）：深度帽先于数组递归——纯数组环（a[0]=a）否则无界递归栈溢出。
+  if (depth >= 2 && (Array.isArray(v) || t === "object")) {
+    return { _obj: Object.keys(v as object).slice(0, 16) }
+  }
   if (Array.isArray(v)) {
     return { _arr: v.length, _head: v.length ? shapeOf(v[0], depth + 1) : null }
   }
   if (t !== "object") return t
   const o = v as Record<string, unknown>
   const keys = Object.keys(o)
-  if (depth >= 2) return { _obj: keys.slice(0, 16) }
   // message 型对象投影 role＋content 首段（记忆适配器最关心的形状）
   if (typeof o.role === "string") {
     return {
@@ -126,7 +138,12 @@ export default function (pi: LoosePi): void {
     }
   }
 
-  process.on("beforeExit", () => {
+  function summary(): void {
     emit({ ev: "__summary__", counts: Object.fromEntries(counts) })
-  })
+  }
+
+  process.on("beforeExit", summary)
+  // R4（评审环）：canonical 运行配方（driver.mjs）以 SIGTERM 收尾且 pi 走
+  // process.exit 路径——beforeExit 不触发，exit 钩补（emit 全同步，钩内安全）。
+  process.on("exit", summary)
 }
