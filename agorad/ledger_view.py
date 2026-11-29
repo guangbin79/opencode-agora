@@ -20,8 +20,16 @@ cat/grep 面）。
 原子性：每文件 tmp＋os.replace（cutover._atomic_write_bytes 同源纪律
 ——读者永不见半文件）；先写对象文件后推 HEAD（checkpoint 永不超前于
 已落盘内容）；同 delta 重放幂等（同一提交的对象字节确定——重放内容
-不变）。写线程失败退避 1s 重试（新 delta 到达早醒），恢复后自愈追平；
-启动对账失败不拦服务（视图非权威，stderr 留痕）。
+不变）。
+
+失败模型（评审环 B1/B2/A-wg 裁定后三层，统一不变量＝checkpoint 永不
+超前于已落盘内容）：①写盘 OSError（瞬时盘面）→退避 1s 重试（新
+delta 到达早醒），恢复后自愈追平；②内容毒（canonical 对象不可渲染
+——确定性，含对账批）→该对象跳过＋gaps 记账（每目标留痕一次），
+HEAD 冻结——内容文件照常跟随、陈旧度 lag 恒可见、无队头阻塞；③
+启动对账失败→同样 gaps 标记（writer 文件面照常、HEAD 不推越过失败
+批）。gaps 进程内 sticky，修复（该对象产生可渲染新版本）后重启对账
+收敛；启动对账失败不拦服务（视图非权威，stderr 留痕）。
 """
 import contextlib
 import json
@@ -98,6 +106,7 @@ class LedgerViewService:
         self._closed = False
         self._pending = None      # 写失败退避中的 delta（重试优先于新项）
         self._failed = False      # 失败留痕一次（成功复位）
+        self.gaps = {}            # 内容毒/对账失败记账 {目标: 错误}——非空即冻结 checkpoint
         self.applied = 0          # 已应用 delta 数（测试/诊断面）
         self.rebuilds = 0         # 全量重建次数（「兜底恰一次」判据面）
         self.apply_lag_ms = None  # 最近一笔排队延迟（时钟注入可判读毫秒口径）
@@ -105,8 +114,9 @@ class LedgerViewService:
     # ---- 生命周期 ----
 
     def start(self):
-        """幂等启动。对账失败不抛（视图非权威——stderr 留痕，后续 delta
-        照常跟随，重启再对账）。"""
+        """幂等启动。对账失败不抛（视图非权威）——gaps 标记冻结 checkpoint：
+        后续 delta 文件面照常跟随但 HEAD 不推越过失败批（陈旧度 lag 恒
+        可见），重启再对账收敛。"""
         if self._started:
             return self
         self._started = True
@@ -115,6 +125,7 @@ class LedgerViewService:
             self._reconcile()
         except Exception as exc:
             self._log(f"reconcile failed: {exc}")
+            self.gaps.setdefault("<reconcile>", f"{type(exc).__name__}: {exc}")
         self._thread = threading.Thread(target=self._writer, daemon=True,
                                         name="v3-ledger-view")
         self._thread.start()
@@ -168,8 +179,10 @@ class LedgerViewService:
             self.rebuilds += 1  # 全量重建兜底恰一次（本 start 内单趟）
             tree = self._store.tree_paths(head)
             entries = self._fetch(tree, list(tree))
-            self._apply(entries, head)
+            # 清扫先于落位（评审环 B3）：HEAD 落盘前任何崩溃→重启仍判
+            # 损坏→重建收敛——孤儿件不再依赖「HEAD 已推后的清扫」
             self._sweep_stale(tree)
+            self._apply(entries, head)
         else:
             self._apply(entries, head)
         self._sweep_tmp()
@@ -184,34 +197,65 @@ class LedgerViewService:
         return out
 
     def _apply(self, entries, commit):
-        """落盘一批对象并推 checkpoint：版本折叠取最大版本（内容＝最新版）；
-        先对象文件后 HEAD——checkpoint 永不超前于已落盘内容。"""
-        tasks, metas, bodies = {}, {}, {}
+        """落盘一批对象并推 checkpoint。两阶段（评审环 B1）：先按版本号
+        折叠出每对象的最大版本（非最大版本零解析——旧版毒对象不再炸），
+        再逐对象渲染落盘；渲染/解析失败（非 OSError＝内容毒，确定性）
+        →该对象跳过＋gaps 记账，HEAD 冻结（内容照常跟随、陈旧度可见，
+        无队头阻塞）；写盘 OSError 不在此捕获（上层退避重试自愈）。
+        gaps 非空（含对账失败标记）→HEAD 永不推——checkpoint 永不超前
+        于已落盘内容在全失败形态下成立。"""
+        best, metas, bodies = {}, {}, {}
         for path, blob in entries:
             m = _RE_TASK.match(path)
             if m:
                 tid, v = m["id"], int(m["v"])
-                if tid not in tasks or v > tasks[tid][0]:
-                    tasks[tid] = (v, _payload(blob, path))
+                cur = best.get(tid)
+                if cur is None or v > cur[0]:
+                    best[tid] = (v, path, blob)
                 continue
             m = _RE_MSG_META.match(path)
             if m:
-                metas[int(m["id"])] = _payload(blob, path)
+                metas[int(m["id"])] = (path, blob)
                 continue
             m = _RE_MSG_BODY.match(path)
             if m:
                 bodies[int(m["id"])] = blob
-        for tid, (_v, data) in tasks.items():
+        for tid, (_v, path, blob) in best.items():
+            try:
+                content = _render_task(_payload(blob, path))
+            except OSError:
+                raise  # 瞬时盘面故障归上层退避重试（可自愈）
+            except Exception as exc:
+                self._gap(f"tasks/{tid}.json", path, exc)
+                continue
             _atomic_write_bytes(self._root / "tasks" / f"{tid}.json",
-                                _render_task(data))
+                                content)
         for mid in sorted(metas):
             body = bodies.get(mid)
             if body is None:
                 continue  # 半消息（meta 无 body）——重放校验面兜底，视图跳过
+            mpath, mblob = metas[mid]
+            try:
+                content = _render_message(mid, _payload(mblob, mpath), body)
+            except OSError:
+                raise
+            except Exception as exc:
+                self._gap(f"messages/{mid:08d}.md", mpath, exc)
+                continue
             _atomic_write_bytes(self._root / "messages" / f"{mid:08d}.md",
-                                _render_message(mid, metas[mid], body))
-        _atomic_write_bytes(self._root / "HEAD", f"{commit}\n".encode())
-        self.applied += 1
+                                content)
+        if not self.gaps:
+            _atomic_write_bytes(self._root / "HEAD", f"{commit}\n".encode())
+            self.applied += 1
+
+    def _gap(self, target, path, exc):
+        """内容毒记账（每目标留痕一次）：目标文件冻结 checkpoint——
+        陈旧度经 lag() 可见；该对象产生可渲染新版本后重启对账收敛。"""
+        note = f"{type(exc).__name__}: {exc}"
+        if target not in self.gaps:
+            self.gaps[target] = note
+            self._log(f"unrenderable object skipped (view/HEAD frozen): "
+                      f"{target} <- {path}: {note}")
 
     def _sweep_stale(self, tree):
         """全量重建后孤儿清扫（仅兜底路径）：journal 已无对应对象的 view

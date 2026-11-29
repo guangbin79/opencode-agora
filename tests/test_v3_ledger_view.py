@@ -2,9 +2,10 @@
 
 四象限锚：正常（UoW 提交→毫秒内 view 反映、稳定路径唯一且内容＝最新版、
 消息件 v2 惯例、doctor view_lag 可见）；负路径（视图写失败→记账照常＋
-lag 可见陈旧＋恢复自愈）；崩溃恢复（写线程中断→重启对账差量重放；checkpoint
-缺失/损坏→全量重建兜底恰一次）；幂等（同 delta 重放内容不变、追平重启
-零动作）。
+lag 可见陈旧＋恢复自愈；内容毒/对账失败→对象跳过＋checkpoint 冻结＋
+陈旧度恒可见、重启对账收敛）；崩溃恢复（写线程中断→重启对账差量重放；
+checkpoint 缺失/损坏→全量重建兜底恰一次；重建清扫先于 HEAD 落盘）；
+幂等（同 delta 重放内容不变、追平重启零动作）。
 """
 import json
 import threading
@@ -415,6 +416,136 @@ class TestCrashRecovery(_BareBase):
                           .read_text(encoding="utf-8"))
         self.assertEqual(data["state"], "todo")
         lv2.close()
+
+
+class TestContentPoisonGap(_BareBase):
+    """内容毒象限（评审环 B1/B2 修复锚）：对象跳过＋checkpoint 冻结＋
+    陈旧可见＋记账照常＋重启对账收敛。"""
+
+    def test_poison_object_freezes_checkpoint_and_view_follows(self):
+        st = GitStore(self.state)
+        lv = LedgerViewService(st, self.home.path)
+        self.addCleanup(lv.close)  # 断言失败也不留写线程与清理竞速
+        lv.start()
+        self._commit(st, TID, "todo", body=b"m1")
+        self.assertTrue(self._wait_head(st))
+        frozen = (self.view_root / "HEAD").read_text(encoding="utf-8").strip()
+
+        orig = lv_mod._render_task
+
+        def poison(data):
+            if data.get("state") == "running":  # v2 内容毒（确定性）
+                raise ValueError("render poison")
+            return orig(data)
+
+        with mock.patch.object(lv_mod, "_render_task", side_effect=poison):
+            self._commit(st, TID, "running", body=b"m2")
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not lv.gaps:
+                time.sleep(0.005)
+            self.assertTrue(lv.gaps)  # 毒对象记账（留痕一次）
+            # gap 留痕先于同批健康对象落盘（同一 _apply 内）——等写线程
+            # 完成该批再断言
+            m2 = self.view_root / "messages" / "00000002.md"
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not m2.exists():
+                time.sleep(0.005)
+        self.assertTrue(m2.exists())  # 同批健康对象照常跟随
+        # 记账照常；HEAD 冻结（非队头阻塞）
+        self.assertEqual(st.get_task(TID).state, "running")
+        self.assertEqual((self.view_root / "HEAD").read_text(
+            encoding="utf-8").strip(), frozen)
+        # 毒修复后的健康 v3：文件面照常跟随，HEAD 仍冻结（gaps sticky）
+        self._commit(st, TID, "done")
+        deadline = time.monotonic() + 5
+        f = self.view_root / "tasks" / f"{TID}.json"
+        while time.monotonic() < deadline:
+            try:
+                if json.loads(f.read_text(encoding="utf-8"))["state"] == "done":
+                    break
+            except OSError:
+                pass
+            time.sleep(0.005)
+        self.assertEqual(json.loads(
+            (self.view_root / "tasks" / f"{TID}.json").read_text(
+                encoding="utf-8"))["state"], "done")
+        self.assertEqual((self.view_root / "HEAD").read_text(
+            encoding="utf-8").strip(), frozen)  # 不越过失败批
+        self.assertGreaterEqual(lv.lag()["commits"], 1)  # 陈旧度恒可见
+        lv.close()
+        # 重启对账收敛：毒仍激活（v2 在树内）——两阶段折叠只解析最大
+        # 版本（v3 健康），旧毒对象零解析即痊愈
+        st2 = GitStore(self.state)
+        lv2 = LedgerViewService(st2, self.home.path)
+        self.addCleanup(lv2.close)
+        with mock.patch.object(lv_mod, "_render_task", side_effect=poison):
+            lv2.start()
+        self.assertEqual(lv2.gaps, {})
+        self.assertEqual((self.view_root / "HEAD").read_text(
+            encoding="utf-8").strip(), st2.head)
+        lv2.close()
+
+    def test_reconcile_failure_freezes_checkpoint(self):
+        st = GitStore(self.state)
+        self._commit(st, TID, "todo", body=b"m1")
+        lv = LedgerViewService(st, self.home.path)
+        self.addCleanup(lv.close)  # 断言失败也不留写线程
+        with mock.patch.object(
+                st, "tree_paths",
+                side_effect=gitstore.StorageError("git ls-tree boom")):
+            lv.start()  # 对账失败→gaps 标记（不拦启动）
+        self.assertIn("<reconcile>", lv.gaps)
+        # 后续提交：文件面照常跟随、HEAD 永不推（封 checkpoint 撒谎窗）
+        self._commit(st, TID, "running", body=b"m2")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not (
+                self.view_root / "tasks" / f"{TID}.json").exists():
+            time.sleep(0.005)
+        data = json.loads((self.view_root / "tasks" / f"{TID}.json")
+                          .read_text(encoding="utf-8"))
+        self.assertEqual(data["state"], "running")  # 内容照常跟随
+        self.assertFalse((self.view_root / "HEAD").exists())
+        lag = lv.lag()  # checkpoint 缺席＝不可判读（非 0/0 新鲜谎言）
+        self.assertIsNone(lag["commits"])
+        lv.close()
+        st2 = GitStore(self.state)  # 重启（树读恢复）→对账收敛
+        lv2 = LedgerViewService(st2, self.home.path)
+        lv2.start()
+        self.assertEqual(lv2.gaps, {})
+        self.assertEqual((self.view_root / "HEAD").read_text(
+            encoding="utf-8").strip(), st2.head)
+        self.assertTrue((self.view_root / "messages" / "00000001.md").exists())
+        lv2.close()
+
+    def test_rebuild_sweeps_orphans_before_head_lands(self):
+        st = GitStore(self.state)
+        lv = LedgerViewService(st, self.home.path)
+        self.addCleanup(lv.close)
+        lv.start()
+        self._commit(st, TID, "todo")
+        self.assertTrue(self._wait_head(st))
+        lv.close()
+        (self.view_root / "HEAD").write_text("not-a-sha\n", encoding="utf-8")
+        (self.view_root / "tasks" / "ag-stale.json").write_text("{}", "utf-8")
+        st2 = GitStore(self.state)
+        lv2 = LedgerViewService(st2, self.home.path)
+        with mock.patch.object(
+                lv_mod, "_atomic_write_bytes",
+                side_effect=OSError("disk full mid-rebuild")):
+            lv2.start()  # 重建中途失败
+        self.assertEqual(lv2.rebuilds, 1)
+        # 清扫先于落位：孤儿已清，HEAD 未落（仍损坏）→重启再重建收敛
+        self.assertFalse((self.view_root / "tasks" / "ag-stale.json").exists())
+        self.assertEqual((self.view_root / "HEAD").read_text(
+            encoding="utf-8").strip(), "not-a-sha")
+        self.assertIn("<reconcile>", lv2.gaps)  # 失败批不被越过
+        lv2.close()
+        st3 = GitStore(self.state)
+        lv3 = LedgerViewService(st3, self.home.path)
+        lv3.start()
+        self.assertEqual((self.view_root / "HEAD").read_text(
+            encoding="utf-8").strip(), st3.head)
+        lv3.close()
 
 
 class TestCommitHookContract(_BareBase):
