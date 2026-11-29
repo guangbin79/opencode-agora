@@ -31,3 +31,6 @@
 ## [2026-11-29] ingest | multi-harness
 - 全弧归档 F176-F191 十单（ag-c224b0，Req: F195）：modules/multi-harness.md 新页（三段式落地法/共享核心契约/双桥先例/容器配方/坑位八条）＋index 模块列表登记——素材逐字引用 19 处
 - Types: Decision/Strategy/Bug/Module Info
+## [2026-11-29] ingest | knowledge-index
+- Added F222 default deliverable single-point service derivation: contracts drops edge default (absent=None→managed at tasksvc, F94), two faces converge, adapter compensation hack removed; lessons: wrong "v2 语义" comment silently swallows delivery (ag-75f78a/F220), edge-forced default false-trips worker matrix (403); client_key cross-version 409 note.
+- Types: Decision/Bug

@@ -521,6 +521,56 @@ class TestV3Routes(_Base):  # 断言2
         self.assertEqual((s, b.get("warning", "")), (200, ""))  # 全净零警行
 
 
+class TestDeliveryDefault(_Base):  # Req: F222
+    """缺省 deliverable＝None→managed 投影（v2 真语义），/v3 与 legacy
+    两面合流：不传 delivery 建单即普通合并任务；显式 out_of_band 才走
+    零投影旧门协议。F163 曾在 /v3 面强制缺省 out_of_band（自称 v2 语义
+    实为反语义）——ag-75f78a/F220 实证缺省单被静默路由 review-only 零
+    合入，且 worker 经 /v3 建子单被矩阵误判显式 deliverable 而恒拒。"""
+
+    def _row(self, tid):
+        return self.stack.storage.get_task(tid)
+
+    def test_v3_face_absent_delivery_means_managed(self):
+        s, b = self.call("v3/task_create",
+                         {"goal": "g",
+                          "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": "true"}}, self.root)
+        self.assertEqual(s, 200, b)
+        row = self._row(b["task"])
+        self.assertIsNone(row.deliverable)
+        self.assertEqual(row.delivery.mode, "managed")  # 投影在位
+
+    def test_v3_face_explicit_out_of_band_stays_review_only(self):
+        s, b = self.call("v3/task_create",
+                         {"goal": "g",
+                          "execution": {"project_dir": "/repo"},
+                          "verify": {"cmd": "true"},
+                          "delivery": {"deliverable": "out_of_band"}},
+                         self.root)
+        self.assertEqual(s, 200, b)
+        row = self._row(b["task"])
+        self.assertEqual(row.deliverable, "out_of_band")
+        self.assertIsNone(row.delivery)  # 零投影旧门协议不变
+
+    def test_legacy_face_absent_delivery_unchanged(self):
+        s, b = self.call("task_create", {"goal": "g", "project_dir": "/repo",
+                                         "verify_cmd": "true"}, self.root)
+        self.assertEqual(s, 200, b)
+        row = self._row(b["task"])
+        self.assertIsNone(row.deliverable)
+        self.assertEqual(row.delivery.mode, "managed")
+
+    def test_v3_worker_subtask_absent_delivery_not_rejected(self):
+        tid = self.mk()
+        _, wtok = self.dispatch(tid)
+        s, b = self.call("v3/task_create", {"goal": "sub"}, wtok)
+        self.assertEqual(s, 200, b)
+        row = self._row(b["task"])
+        self.assertIsNone(row.deliverable)  # 缺省 None 不误触 worker 矩阵
+        self.assertEqual(row.delivery.mode, "managed")  # 继承父＝managed
+
+
 class TestLegacyRoutes(_Base):  # 断言3
     def test_golden_routes_reachable(self):  # 16 路由（15 v2 根路由＋marks，Req: F190）
         for name in sorted(GOLDEN["mcp"]["http_tool_routes"]):

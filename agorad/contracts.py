@@ -268,7 +268,8 @@ TASK_CREATE_GROUPS = {
 
 def validate_task_create(params):
     """v3 nested DTO 校验＋缺省派生：三组恒存在、缺项补 None、
-    deliverable 缺省 out_of_band（v2 语义），产出规范形。"""
+    产出规范形。缺省 deliverable＝None＝managed（v2 真语义，Req: F222）；
+    out_of_band/external_branch 仅显式声明。"""
     if not isinstance(params, dict):
         raise ContractError(
             "invalid_argument",
@@ -294,8 +295,6 @@ def validate_task_create(params):
         _reject_unknown(fields, raw, group)
         out[group] = {f: (_checked(f, raw[f], fs) if f in raw else None)
                       for f, fs in fields.items()}
-    if out["delivery"]["deliverable"] is None:
-        out["delivery"]["deliverable"] = "out_of_band"
     return out
 
 

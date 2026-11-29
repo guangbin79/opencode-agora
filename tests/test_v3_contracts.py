@@ -187,7 +187,7 @@ class TestErrorModel(unittest.TestCase):
 
 class TestTaskCreateNested(unittest.TestCase):
 
-    def test_defaults_derived(self):
+    def test_defaults_derived(self):  # Req: F222 缺省 None＝managed（v2 真语义）
         self.assertEqual(contracts.validate_task_create({"goal": "g"}), {
             "goal": "g", "title": None,
             "execution": {"model": None, "after": None, "req_id": None,
@@ -196,7 +196,7 @@ class TestTaskCreateNested(unittest.TestCase):
             "verify": {"cmd": None, "review_cmd": None,
                        "verify_pending": None, "verify_base_exempt": None,
                        "timeout": None},
-            "delivery": {"deliverable": "out_of_band", "target_branch": None}})
+            "delivery": {"deliverable": None, "target_branch": None}})
 
     def test_groups_kept_and_validated(self):
         n = contracts.validate_task_create({
@@ -306,7 +306,7 @@ class TestV2ToNested(unittest.TestCase):
             contracts.task_create_v2_to_nested(
                 {"goal": "g", "verify_cmd": "pytest -q"}))
         self.assertEqual(norm["verify"]["cmd"], "pytest -q")
-        self.assertEqual(norm["delivery"]["deliverable"], "out_of_band")
+        self.assertIsNone(norm["delivery"]["deliverable"])  # Req: F222
 
 
 if __name__ == "__main__":

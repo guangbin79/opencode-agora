@@ -3,9 +3,9 @@
 锚 agorad/adapter.py（仅 stdlib＋contracts＋domain——test_architecture 守卫）：
 请求向 16 根路由（含 marks，Req: F190）扁平/旧名→v3 正名/nested 规范形逐一；响应向 board/doctor/
 check_mail 与 F128 golden 逐字段；错误向六档三处映射不丢档；时间向 epoch 毫秒
-↔v2 浮点秒（None 透传往返）；旧名别名等价；task_create 深缺省三形态（v2 缺席
-deliverable＝None→服务层 managed 保真——F163 边缘缺省 out_of_band 是 v3 原生
-调用面口径）；worker 写面拒绝矩阵传导（拒绝归服务层同场判定）。断言清单见
+↔v2 浮点秒（None 透传往返）；旧名别名等价；task_create 深缺省三形态（缺席
+deliverable＝None→服务层 managed 保真——Req: F222 两面合流）；worker 写面
+拒绝矩阵传导（拒绝归服务层同场判定）。断言清单见
 docs/reqs/opencode-agora.md F141。
 """
 import json
@@ -154,8 +154,8 @@ class TestTaskCreateDefaults(unittest.TestCase):
                                      "root")[1]
 
     def test_absent_deliverable_stays_none_for_managed(self):
-        # v2「absent＝普通合并任务」保真：适配层不套用 F163 边缘缺省
-        # out_of_band（v3 原生调用面口径）——服务层 None→managed 初始行
+        # v2「absent＝普通合并任务」保真（Req: F222 两面同判）：
+        # 服务层 None→managed 初始行
         self.assertIsNone(self._spec({"goal": "g"})["delivery"]["deliverable"])
 
     def test_explicit_deliverables_preserved(self):
@@ -179,11 +179,9 @@ class TestTaskCreateDefaults(unittest.TestCase):
                          {"deliverable": None, "target_branch": None})
 
     def test_service_side_default_agreement(self):
-        # 与 contracts.validate_task_create 规范形唯一分歧面＝deliverable，
-        # 且方向＝v2 保真（None）；其余逐键一致
+        # Req: F222 两面合流：v2 适配缺省与 contracts 规范形逐键零分歧
         nested = contracts.validate_task_create(
             {"goal": "g", "execution": {"project_dir": "/r"}})
-        nested["delivery"]["deliverable"] = None
         self.assertEqual(self._spec({"goal": "g"}), nested)
 
 
