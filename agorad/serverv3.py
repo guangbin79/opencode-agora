@@ -253,6 +253,8 @@ class _V3Handler(BaseHTTPRequestHandler):
             return self._cred_for_sid(body)
         if name == "gate_deny":  # Req: F176 shim 拒绝审计上报面（信息面无鉴权）
             return self._gate_deny(body)
+        if name == "approval_check":  # Req: F225 插件门查询面（同位：无鉴权）
+            return self._approval_check(body)
         if name not in LEGACY_ROUTES and name not in (
                 "task_nudge", "task_alarm"):
             return self._json(404, {"error": "not found"})
@@ -742,6 +744,25 @@ class _V3Handler(BaseHTTPRequestHandler):
                     f"shim tool={flat['tool']} target={flat['target']} "
                     f"reason={flat['reason']} ts={ts}")
         return self._json(200, {"ok": True})
+
+    def _approval_check(self, body):
+        """Req: F225 危险工具门第二腿的服务查询面（legacy 根路由，/cred_for_sid、
+        /gate_deny 同位：插件判定路径无可靠牌，回环单用户信任模型）。只读——
+        shape 校验后径委 approvals.check（状态＋hash match 权威回放，幂等）。
+        门只保「批的才执行」，不保「批了必执行」（漂移窗口为安全向残差）。"""
+        aid = body.get("approval")
+        task = body.get("task")
+        spec = body.get("spec")
+        if (not isinstance(aid, str) or not aid
+                or not isinstance(task, str) or not task):
+            return self._json(400, {"error": "approval/task 须为非空字符串"})
+        if not isinstance(spec, dict):
+            return self._json(400, {"error": "spec 须为对象 {tool,input}"})
+        try:
+            return self._json(200, self.stack.approvals.check(aid, task, spec))
+        except ContractError as e:
+            status, payload = error_response(e, transport="http")
+            return self._json(status, payload)
 
     def _audit(self, actor, event, task, note):
         try:

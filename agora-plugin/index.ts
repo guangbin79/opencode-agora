@@ -5,7 +5,9 @@
  * ctx.tool.hook("execute.before", ev)（ev {tool, sessionID, input}——MCP 工具同名覆盖，
  * tool 名＝"<server>_<tool>"；改 ev.input 直达 MCP 服务端，已实测）。
  * 会话 cwd＝ctx.session.get({sessionID}).location.directory（异步取，失败回落 process.cwd()）。
- * 语义与 agorad 服务侧一致：豁免面 B3、读引导、主会话例外、服务不可达默认拒。
+ * 语义与 agorad 服务侧一致：豁免面 B3、读引导、主会话例外、服务不可达默认拒；
+ * Req: F225 危险工具门第二腿（写闸姊妹腿）——危险类目调用须携经服务核验的
+ * 批准引用（协议式：hash 绑定走 /approval_check 权威查询，判定核心在 core/）。
  */
 import { onShellCreate, type ShellCreatePayload } from "./core/envPath";
 import { getCredential, pullCredential, readRootToken, type PullResult } from "./core/cred";
@@ -16,8 +18,12 @@ import {
 import { isDormant } from "./scope";
 import { reportDeny } from "./core/audit";
 import {
+  approvalDenyHint, dangerGate,
   enforceRelevant, fold, isWriteTool, mailQuestion, NO_CRED_HINT, questionGate, readishGated, shouldBlock,
 } from "./core/hook";
+import {
+  approvalRefOf, commandOf, dangerCategory, specOf, verifyApproval,
+} from "./core/danger";
 
 // 稳定运行时 ctx 本地面类型（只注本插件消费面，不引 @opencode 包）
 interface OcToolEvent {
@@ -102,7 +108,14 @@ export default {
       // 服务不可达默认拒：lift 失败静默，判定链按无凭据走引导；拒因携 resetLift 恢复指引。
       // 旗按需拉取（T6 评审）：预过滤先行——非引导类工具（MCP/grep 等）零开销直过。
       // F27：agora_* 附牌面也需 lift 端口（attach 分流拉取），不论 enforce 旗。
-      const on = enforceOverride ?? (enforceRelevant(event.tool) ? await pullEnforce() : false);
+      // Req: F225 危险命令面（bash/任意携 input.command 的 MCP shell 工具）同入拉旗
+      // 集——纯判定先行（dangerCategory 零 HTTP），命中才付 /health 拉旗开销。
+      const input = event.input ?? {};
+      // Req: F225 危险类目一次判定两用：拉旗预过滤＋门判定（名册热载——每调用现读）
+      const dangerous = dangerCategory(event.tool, input);
+      const on = enforceOverride
+        ?? (enforceRelevant(event.tool) || dangerous !== null
+            ? await pullEnforce() : false);
       let lift: LiftResult | null = null;
       if (on || isAgora) lift = await ensureOnce();
       if (isAgora && !lift.ok) {
@@ -110,7 +123,6 @@ export default {
         // 下轮 edit 重探自愈（免重启恢复，兑现 lift.ts LIFT_RECOVER 承诺）。
         resetLift();
       }
-      const input = event.input ?? {};
       const target =
         (typeof input.filePath === "string" && input.filePath) ||
         (typeof input.path === "string" && input.path) ||
@@ -126,7 +138,11 @@ export default {
       // （ag-442743 实证，缓存={token,envDir缺}→MCP 可用而写恒拒），credential 缺→token 缺
       // （ag-fed303/F32 实证）。写判定即触发 cred_for_sid 拉取自愈；节流（每 sid 30s）/
       // 2s 短超时/404 路由不动。
-      if ((!cred?.token || !cred?.envDir) && lift?.ok && (isAgora || (on && (isWriteTool(event.tool) || readishGated(event.tool, target))))) {
+      // Req: F225 第四面：危险命令面（dangerous 顶部纯判定——危险即拉取身份数据，
+      // 不论工具类是否 write/readish：MCP shell 直呼 push 的冷缓存形态同自愈）。
+      if ((!cred?.token || !cred?.envDir) && lift?.ok && (
+          isAgora || dangerous !== null
+          || (on && (isWriteTool(event.tool) || readishGated(event.tool, target))))) {
         pull = await pullCredential(event.sessionID, lift.port);
         if (pull.cred) {
           cred = pull.cred;
@@ -152,6 +168,25 @@ export default {
         }
       }
       let hint = shouldBlock(event.tool, target, cwd, cred, on, pull?.reason ?? null);
+      // Req: F225 危险工具门第二腿（写闸姊妹腿）：写闸拒因优先（env 边界），
+      // 无写面拒因才进危险门。纯判定（dangerGate）先行——无引用即拒（零 HTTP）；
+      // 携引用→服务权威核验（approved∧hash 匹配才放行；无本地缓存每调用现查）。
+      // 拒因走 hint 同一出口：审计（reportDeny）＋结构化拒因回流模型复用。
+      if (!hint && on) {
+        const cmd = commandOf(event.tool, input);
+        const approvalRef = cmd !== null ? approvalRefOf(input, cmd) : null;
+        const dv = dangerGate(cred, dangerous, approvalRef, pull?.reason ?? null);
+        if (dv.kind === "deny") {
+          hint = dv.hint;
+        } else if (dv.kind === "verify") {
+          const r = lift?.ok
+            ? await verifyApproval(lift.port, dv.approval, cred?.tid, specOf(event.tool, input))
+            : null;
+          if (!r || r.status !== "approved" || !r.match) {
+            hint = approvalDenyHint(r, dv.approval);
+          }
+        }
+      }
       if (hint) {
         // F38 W-1 灰度观察：拒绝落 AGORA_HOOK_DEBUG 日志（target＋拒因）——上线初期
         // 保留相关拒绝日志供跨仓拒/门记录缺失/评审环异常三类信号计数（现无其他日志面）。

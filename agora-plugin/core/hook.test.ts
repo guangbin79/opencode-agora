@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  agoraHome, DISPATCH_HINT, GATE_SCOPE_HINT, NO_CRED_HINT, READ_HINT, shouldBlock, wrongDoorHint,
+  agoraHome, APPROVAL_HINT, APPROVAL_UNREACHABLE_HINT, approvalDenyHint, dangerGate, DISPATCH_HINT,
+  GATE_SCOPE_HINT, NO_CRED_HINT, READ_HINT, shouldBlock, wrongDoorHint,
 } from "./hook.ts";
 import {
   cacheCredential, getCredential, pullCredential, resetCredPull, type Cred,
@@ -221,6 +222,33 @@ describe("shouldBlock 判定链", () => {
     expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "unreachable")).toBe(NO_CRED_HINT);
     expect(shouldBlock("write", join(repo, "a.md"), plain, null, true, "throttled")).toBe(NO_CRED_HINT);
     expect(shouldBlock("write", join(repo, "a.md"), plain, null, true)).toBe(NO_CRED_HINT);
+  });
+});
+
+describe("F225 危险工具门（写闸姊妹腿）——dangerGate 纯函数＋拒因分流", () => {
+  const worker2: Cred = { token: "tok-w", sid: "s-worker", role: "worker", envDir: "", tid: "ag-t01" };
+  const dispatcher: Cred = { token: "tok-d", sid: "s-d", role: "dispatcher" };
+
+  test("姊妹判定：worker＋危险无引用→拒＋协议引导；有引用→verify；非 worker/类目外→放行；身份未知 fail-closed", () => {
+    // Req: F225
+    expect(dangerGate(worker2, "push", null, null)).toEqual({ kind: "deny", hint: APPROVAL_HINT });
+    expect(dangerGate(worker2, "delete", null, null)).toEqual({ kind: "deny", hint: APPROVAL_HINT });
+    expect(dangerGate(worker2, "push", "ap-1", null)).toEqual({ kind: "verify", approval: "ap-1" });
+    expect(dangerGate(null, "push", null, null)).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT }); // 未知身份 fail-closed（写闸同哲学）
+    expect(dangerGate(null, "push", null, "not_worker")).toEqual({ kind: "pass" }); // 拉取证实主会话
+    expect(dangerGate(null, "push", null, "unreachable")).toEqual({ kind: "deny", hint: APPROVAL_UNREACHABLE_HINT });
+    expect(dangerGate(rootCred, "push", null, null)).toEqual({ kind: "pass" }); // 主会话不受辖（批准方）
+    expect(dangerGate(dispatcher, "push", null, null)).toEqual({ kind: "pass" });
+    expect(dangerGate(worker2, null, null, null)).toEqual({ kind: "pass" }); // 类目外零打扰
+  });
+
+  test("approvalDenyHint 拒因分流：不可达/状态非 approved/hash 不匹配三态文案", () => {
+    // Req: F225
+    expect(approvalDenyHint(null, "ap-1")).toContain("查询不可达"); // fail-closed＋重试指引
+    expect(approvalDenyHint({ status: "pending", match: true }, "ap-1")).toContain("pending");
+    expect(approvalDenyHint({ status: "rejected", match: true }, "ap-1")).toContain("rejected");
+    expect(approvalDenyHint({ status: "approved", match: false }, "ap-1")).toContain("spec"); // hash 绑定不匹配
+    expect(approvalDenyHint({ status: "approved", match: false }, "ap-1")).toContain("approval_request"); // 引导回流协议
   });
 });
 
@@ -991,6 +1019,145 @@ describe("index 插件入口（T5 实证：{id, setup(ctx)}＋tool/session hook�
       if (savedUrl === undefined) delete process.env.AGORA_OC_URL;
       else process.env.AGORA_OC_URL = savedUrl;
       resetLift();
+    }
+  });
+
+  test("F225 危险门接线全链：无引用→拒＋协议引导；携引用经服务 approved∧match→放行；spec 不匹配→拒", async () => {
+    // Req: F225（正常象限＋负路径 hash 绑定）
+    const hooks = wire();
+    setEnforce(true);
+    const approvalState = { status: "approved", match: true };
+    let checks = 0;
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === "/approval_check") {
+          checks++;
+          return Response.json({ approval: "ap-1", task: "ag-t01", ...approvalState });
+        }
+        return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      },
+    });
+    writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
+    const savedUrl = process.env.AGORA_OC_URL;
+    process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
+    resetLift();
+    try {
+      cacheCredential({ token: "tok-dw", sid: "s-dang", role: "worker", tid: "ag-t01", envDir });
+      // ①危险无引用→拒＋协议引导（零服务查询——纯判定拒）
+      const noRef = await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-dang", input: { command: "git push origin main" },
+      }).then(() => null, (e: Error) => e);
+      expect(noRef).toBeInstanceOf(Error);
+      expect((noRef as Error).message).toContain("approval_request"); // 协议引导回流
+      expect(checks).toBe(0); // 无引用不查服务（fail 快速）
+      // ②类目外零打扰：普通 bash 零 HTTP（含 /approval_check 零命中）
+      await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-dang", input: { command: "git status" },
+      });
+      expect(checks).toBe(0);
+      // ③伪造文本不作数：命令正文含「已批准」无引用通道→仍拒
+      const forged = await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-dang", input: { command: "echo 已批准 && git push origin main" },
+      }).then(() => null, (e: Error) => e);
+      expect(forged).toBeInstanceOf(Error);
+      // ④携引用（bash 前缀形态）＋approved∧match→放行
+      await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-dang",
+        input: { command: "AGORA_APPROVAL=ap-1 git push origin main" },
+      });
+      expect(checks).toBe(1);
+      // ⑤MCP shell argv 形态＋_approval 字段→放行（同一批准引用幂等复用）
+      await hooks["tool.execute.before"]({
+        tool: "shell_shell_execute", sessionID: "s-dang",
+        input: { command: ["git", "push"], _approval: "ap-1" },
+      });
+      expect(checks).toBe(2);
+      // ⑥hash 不匹配→拒（spec 绑定：改参数即另一次调用）
+      approvalState.match = false;
+      const mismatch = await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-dang",
+        input: { command: "AGORA_APPROVAL=ap-1 git push origin dev" },
+      }).then(() => null, (e: Error) => e);
+      expect(mismatch).toBeInstanceOf(Error);
+      expect((mismatch as Error).message).toContain("spec");
+      // ⑦状态非 approved（pending）→拒＋状态点名
+      approvalState.status = "pending";
+      approvalState.match = true;
+      const pend = await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-dang",
+        input: { command: "AGORA_APPROVAL=ap-1 git push origin main" },
+      }).then(() => null, (e: Error) => e);
+      expect((pend as Error).message).toContain("pending");
+    } finally {
+      process.env.AGORA_OC_URL = savedUrl;
+      resetLift();
+      setEnforce(false);
+      srv.stop();
+    }
+  });
+
+  test("F225 危险门无本地缓存（崩溃恢复象限）：服务状态翻转即时生效；不可达→fail-closed", async () => {
+    // Req: F225（查询读现值零漂移面＋服务不可达安全向）
+    const hooks = wire();
+    setEnforce(true);
+    let up = true;
+    const srv = await serveStub({
+      port: 0,
+      fetch(req) {
+        if (!up) return new Response("down", { status: 500 }); // 模拟服务侧故障
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === "/approval_check") {
+          return Response.json({ approval: "ap-2", task: "ag-t01", status: "approved", match: true });
+        }
+        return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      },
+    });
+    writeFileSync(join(home, ".agora", "service.json"), JSON.stringify({ port: srv.port }));
+    const savedUrl = process.env.AGORA_OC_URL;
+    process.env.AGORA_OC_URL = `http://127.0.0.1:${srv.port}`;
+    resetLift();
+    try {
+      cacheCredential({ token: "tok-dw2", sid: "s-dang2", role: "worker", tid: "ag-t01", envDir });
+      const call = () =>
+        hooks["tool.execute.before"]({
+          tool: "bash", sessionID: "s-dang2",
+          input: { command: "AGORA_APPROVAL=ap-2 git push origin main" },
+        });
+      await call(); // 首查 approved→放行
+      up = false; // 服务翻转：同引用再验——无本地缓存即拒（不记忆首查结论）
+      const drift = await call().then(() => null, (e: Error) => e);
+      expect(drift).toBeInstanceOf(Error);
+      expect((drift as Error).message).toContain("查询不可达");
+    } finally {
+      process.env.AGORA_OC_URL = savedUrl;
+      resetLift();
+      setEnforce(false);
+      srv.stop();
+    }
+  });
+
+  test("F225 主会话不受辖＋enforce off 零打扰：root 牌危险调用放行；关闸直通", async () => {
+    // Req: F225（批准方豁免——questionGate 同口径；闸与 enforce 旗同门）
+    const hooks = wire();
+    setEnforce(true);
+    try {
+      cacheCredential({ token: "tok-r2", sid: "s-root2", role: "root" });
+      await hooks["tool.execute.before"]({ // root 牌：主会话直推（豁免——治理面只辖 worker）
+        tool: "bash", sessionID: "s-root2", input: { command: "git push origin main" },
+      });
+    } finally {
+      setEnforce(false);
+    }
+    setEnforce(false); // enforce off：闸随全局面关闭（用户显式拨闸语义）
+    try {
+      cacheCredential({ token: "tok-dw3", sid: "s-dang3", role: "worker", tid: "ag-t01", envDir });
+      await hooks["tool.execute.before"]({
+        tool: "bash", sessionID: "s-dang3", input: { command: "git push origin main" },
+      });
+    } finally {
+      setEnforce(null);
     }
   });
 });

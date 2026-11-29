@@ -174,7 +174,10 @@ CATALOG = {
     "approval_request": ToolSpec("approval_request", {
         "business_action": _f("string", True), "task": _f("string"),
         "reason": _f("string"), "timeout_seconds": _f("integer"),
-        "approval_key": _f("string")}, _ANY, "task", _TASK_ERR),
+        # Req: F225 危险工具门 spec 绑定（{tool,input}——形状/上限归服务面
+        # approvalsvc.request；hash 比对归 check 查询腿，契约面只放行字段）
+        "approval_key": _f("string"), "spec": _f("object")}, _ANY, "task",
+        _TASK_ERR),
     "approval_reply": ToolSpec("approval_reply", {
         "approval_id": _f("string", True),
         "decision": _f("string", True, ("approve", "reject")),

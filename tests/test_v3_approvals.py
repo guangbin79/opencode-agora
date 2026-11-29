@@ -45,6 +45,11 @@ from tests.test_v3_server import AnchorStub, C, GitxStub, RunnerStub
 DISPATCHER, WORKER, WORKER2, ROOT = "ses-d1", "ses-w1", "ses-w2", "root"
 REPLY_WINDOW = ("approval_reply", "after")  # 崩窗：resolving 已落、终态未落
 
+# Req: F225 危险工具门 spec 绑定样例（bash git push / mcp-shell argv 两形）
+SPEC_BASH_PUSH = {"tool": "bash", "input": {"command": "git push origin main"}}
+SPEC_SHELL_PUSH = {"tool": "shell_shell_execute",
+                   "input": {"command": ["git", "push"]}}
+
 
 def mk_task(tid="ag-t01", **over):
     base = dict(id=tid, state="running", title="t", goal="g", root_sid=ROOT,
@@ -137,7 +142,7 @@ class _SvcBase(unittest.TestCase):
             self.storage.delete_credential(sid)
 
     def req(self, tid="ag-t01", ba="deploy-prod", reason="上生产",
-            timeout=None, key=None, actor=WORKER, role="worker"):
+            timeout=None, key=None, spec=None, actor=WORKER, role="worker"):
         params = {"task": tid, "business_action": ba}
         if reason is not None:
             params["reason"] = reason
@@ -145,7 +150,16 @@ class _SvcBase(unittest.TestCase):
             params["timeout_seconds"] = timeout
         if key is not None:
             params["approval_key"] = key
+        if spec is not None:  # Req: F225 spec 绑定（危险工具门 hash 面）
+            params["spec"] = spec
         return self.svc.request(actor, role, params)
+
+    def check(self, aid, tid="ag-t01", spec=None):
+        """Req: F225 查询腿助手（spec 缺省＝登记原 spec）。"""
+        return self.svc.check(aid, tid, spec or SPEC_BASH_PUSH)
+
+    def reply_ok(self, aid):
+        self.reply(aid, "approve")
 
     def reply(self, aid, decision="approve", reason=None, actor=DISPATCHER,
               role="dispatcher"):
@@ -792,6 +806,211 @@ class TestHttpEndpoints(_HttpBase):  # 断言7
         self.assertEqual(
             len([n for n in tools if n in contracts.CATALOG]),
             len(contracts.CATALOG))  # 目录零占位
+
+
+class TestSpecBinding(_SvcBase):  # Req: F225 危险工具审批闸——spec 绑定＋查询腿
+    """四象限：正常（登记→批准→match）/负路径（形状 400、hash/任务不匹配、
+    伪造无门——match 恒服务权威计算）/崩溃恢复（查询读现值无缓存面）/幂等
+    （同键同 spec 返原行；查询只读可重放）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.seed_task()
+
+    def test_request_with_spec_stored_in_metadata(self):
+        row = self.req(spec=SPEC_BASH_PUSH)
+        ap = self.storage.get_approval(row["approval"])
+        self.assertEqual(ap.metadata["spec"], SPEC_BASH_PUSH)  # 白名单 +spec 键
+
+    def test_request_spec_shape_validated(self):
+        for bad in ("not-a-dict", {}, {"tool": 7, "input": {}},
+                    {"tool": "bash"}, {"input": {"command": "x"}},
+                    {"tool": "bash", "input": "not-a-dict"}):
+            with self.assertRaises(contracts.ContractError) as cm:
+                self.req(spec=bad)
+            self.assertEqual(cm.exception.code, "invalid_argument")
+            self.assertIn("spec", cm.exception.message)
+
+    def test_request_spec_too_large_rejected(self):
+        huge = {"tool": "bash", "input": {"command": "x" * 5000}}
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.req(spec=huge)
+        self.assertEqual(cm.exception.code, "invalid_argument")
+
+    def test_key_idempotent_same_spec_returns_original(self):
+        first = self.req(key="k1", spec=SPEC_BASH_PUSH)
+        again = self.req(key="k1", spec=SPEC_BASH_PUSH)
+        self.assertEqual(first["approval"], again["approval"])
+        self.assertEqual(len(self.storage.approvals_all()), 1)
+
+    def test_key_conflict_on_different_spec(self):
+        self.req(key="k1", spec=SPEC_BASH_PUSH)
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.req(key="k1", ba="deploy-prod", spec=SPEC_SHELL_PUSH)
+        self.assertEqual(cm.exception.code, "conflict")
+
+    def test_check_approved_matching_spec_true(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        row = self.check(aid)
+        self.assertEqual((row["approval"], row["status"], row["match"]),
+                         (aid, "approved", True))
+        self.assertEqual(row["task"], "ag-t01")
+
+    def test_check_pending_status_reported_match_null_safe(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        row = self.check(aid)  # 未批准：状态权威回放（门拒因分流依据）
+        self.assertEqual(row["status"], "pending")
+        self.assertTrue(row["match"])  # match＝纯绑定判定（放行须 status 并立，门侧合成）
+
+    def test_check_hash_mismatch_false(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        other = {"tool": "bash", "input": {"command": "git push origin dev"}}
+        self.assertFalse(self.check(aid, spec=other)["match"])
+
+    def test_check_task_mismatch_false(self):
+        self.seed_task("ag-t02")
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        self.assertFalse(self.check(aid, tid="ag-t02")["match"])
+
+    def test_check_normalizes_env_prefix_not_whitespace(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        resent = {"tool": "bash", "input": {
+            "command": "AGORA_APPROVAL=ap-x  git push origin main",
+            "_approval": "ap-x"}}
+        self.assertTrue(self.check(aid, spec=resent)["match"])  # 前缀剥（含紧邻空白）
+        # 无空白折叠（评审 C 册 low：引号内空白差异＝不同调用——按字面精确绑定）
+        spaced = {"tool": "bash", "input": {
+            "command": "git push  origin main"}}
+        self.assertFalse(self.check(aid, spec=spaced)["match"])
+        quoted = {"tool": "bash", "input": {"command": 'rm "my  file.txt"'}}
+        aid2 = self.req(ba="rm", spec=quoted)["approval"]
+        self.reply_ok(aid2)
+        self.assertFalse(self.check(aid2, spec={
+            "tool": "bash", "input": {"command": 'rm "my file.txt"'}})["match"])
+
+    def test_ask_body_carries_spec_preview(self):
+        """评审 C 册 medium：批准方所见即 hash 所绑——ask 消息附 spec 预览行。"""
+        self.req(spec=SPEC_BASH_PUSH)
+        [ask] = [m for m in self.messages(DISPATCHER) if m.kind == "approval"]
+        body = ask.body.decode() if isinstance(ask.body, bytes) else ask.body
+        self.assertIn("business_action: deploy-prod", body)
+        self.assertIn("spec: bash git push origin main", body)
+
+    def test_request_spec_input_values_printable(self):
+        for bad in ({"tool": "bash", "input": {"command": "a\nb"}},
+                    {"tool": "bash", "input": {"command": ["x", "y\x1b"]}},
+                    {"tool": "bash", "input": {"nested": {"k": "v\x00"}}}):
+            with self.assertRaises(contracts.ContractError) as cm:
+                self.req(spec=bad)
+            self.assertEqual(cm.exception.code, "invalid_argument")
+
+    def test_key_conflict_on_numeric_representation(self):
+        """评审 B 册 medium：_same_payload 与 check 同走 canonical——1 vs 1.0/
+        True vs 1 是异载荷（409 非「同载荷返原行」软死锁）。"""
+        a = {"tool": "bash", "input": {"command": "x", "n": 1}}
+        b = {"tool": "bash", "input": {"command": "x", "n": 1.0}}
+        c = {"tool": "bash", "input": {"command": "x", "n": True}}
+        self.req(key="kn", ba="act", spec=a)
+        for other in (b, c):
+            with self.assertRaises(contracts.ContractError) as cm:
+                self.req(key="kn", ba="act", spec=other)
+            self.assertEqual(cm.exception.code, "conflict")
+
+    def test_aid_enlarged_entropy(self):
+        """评审 C 册 low：/approval_check 无鉴权信息面——aid 64-bit 提高不可猜面。"""
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.assertRegex(aid, r"^ap-[0-9a-f]{16}$")  # token_hex(8)＝64 bit（原 24 bit）
+
+    def test_check_legacy_approval_without_spec_false(self):
+        aid = self.req()["approval"]  # F210 存量无 spec：match 恒 false（安全向）
+        self.reply_ok(aid)
+        self.assertFalse(self.check(aid)["match"])
+
+    def test_check_unknown_approval_404(self):
+        with self.assertRaises(contracts.ContractError) as cm:
+            self.check("ap-nope")
+        self.assertEqual(cm.exception.code, "not_found")
+
+    def test_check_reads_live_state_no_drift(self):
+        """崩溃恢复象限：查询面无缓存——状态变化即时回放（门侧零本地态）。"""
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.assertEqual(self.check(aid)["status"], "pending")
+        self.reply_ok(aid)
+        self.assertEqual(self.check(aid)["status"], "approved")  # 现值
+
+    def test_check_repeat_idempotent(self):
+        aid = self.req(spec=SPEC_BASH_PUSH)["approval"]
+        self.reply_ok(aid)
+        rows = [self.check(aid) for _ in range(3)]  # 同引用重复查询
+        self.assertEqual(rows[0], rows[1])
+        self.assertEqual(rows[1], rows[2])
+
+    def test_request_spec_normalized_at_check_only(self):
+        """登记侧存原文（审计面）；规范化只在 check 比对时发生。"""
+        raw = {"tool": "bash", "input": {"command": "git push origin main"}}
+        aid = self.req(spec=raw)["approval"]
+        ap = self.storage.get_approval(aid)
+        self.assertEqual(ap.metadata["spec"]["input"]["command"],
+                         "git push origin main")  # 原文存档
+
+
+class TestApprovalCheckFace(_HttpBase):  # Req: F225 /approval_check 插件拉取面
+    """/approval_check（legacy 根路由，/cred_for_sid、/gate_deny 同位：信息面
+    无鉴权——插件判定路径持牌不可靠，回环单用户模型）——门上 hash 绑定的
+    服务权威查询端点；坏形状 400、未知 404。"""
+
+    def _approved(self):
+        tid = self.mk()
+        wsid, wtok = self.dispatch(tid)
+        s, b = self.call("v3/approval_request", {
+            "task": tid, "business_action": "push main",
+            "spec": {"tool": "bash", "input": {"command": "git push"}}},
+            wtok)
+        self.assertEqual(s, 200, b)
+        aid = b["approval"]
+        s, b = self.call("v3/approval_reply",
+                         {"approval_id": aid, "decision": "approve"},
+                         self.root)
+        self.assertEqual(s, 200, b)
+        return tid, aid
+
+    def test_face_unauth_query_approved_match(self):
+        tid, aid = self._approved()
+        s, b = self.call("approval_check", {  # 无 token（插件拉取面）
+            "approval": aid, "task": tid, "spec": SPEC_BASH_PUSH2})
+        self.assertEqual(s, 200, b)
+        self.assertEqual((b["approval"], b["status"], b["task"], b["match"]),
+                         (aid, "approved", tid, True))
+
+    def test_face_hash_mismatch(self):
+        tid, aid = self._approved()
+        s, b = self.call("approval_check", {
+            "approval": aid, "task": tid,
+            "spec": {"tool": "bash", "input": {"command": "git push dev"}}})
+        self.assertEqual(s, 200, b)
+        self.assertFalse(b["match"])
+
+    def test_face_unknown_404(self):
+        s, b = self.call("approval_check", {
+            "approval": "ap-nope", "task": "ag-x", "spec": SPEC_BASH_PUSH2})
+        self.assertEqual((s, b["error"]),  # legacy 面错误形＝plain message
+                         (404, "approval ap-nope 不存在"))
+
+    def test_face_bad_shape_400(self):
+        tid, aid = self._approved()
+        for bad in ({"approval": "", "task": tid, "spec": SPEC_BASH_PUSH2},
+                    {"approval": aid, "task": "", "spec": SPEC_BASH_PUSH2},
+                    {"approval": aid, "task": tid},
+                    {"approval": aid, "task": tid, "spec": "x"}):
+            s, b = self.call("approval_check", bad)
+            self.assertEqual(s, 400, bad)
+
+
+SPEC_BASH_PUSH2 = {"tool": "bash", "input": {"command": "git push"}}
 
 
 if __name__ == "__main__":

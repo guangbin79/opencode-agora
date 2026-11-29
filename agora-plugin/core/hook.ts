@@ -173,6 +173,64 @@ export function questionGate(cred: Cred | undefined | null): string | null {
   return cred?.role === "worker" ? QUESTION_HINT : null;
 }
 
+/** F225 危险工具门（写闸姊妹腿——「LLM 握方向盘，机器握刹车」）协议引导：
+ * 无引用/未批拒因携三步协议（登记 spec→结束回合等批准→携引用按原 spec 重发）。
+ * 引用通道：input._approval 字段（MCP 形态）或 bash 命令前缀 AGORA_APPROVAL=<id>。 */
+export const APPROVAL_HINT =
+  "被拦：危险类工具调用未携批准引用——请走 approval_request 协议：①agora_approval_request 登记审批（business_action=动作描述，spec={tool,input} 按拟调用的工具名与参数原样照录）②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用，并附批准引用（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）。";
+
+/** F225 身份未知时的 fail-closed 拒因（写闸 NO_CRED_HINT 同哲学——服务不可达
+ * /拉取不可判身份时不给放行；区分主会话与 worker 归拉取判据，见 dangerGate）。 */
+export const APPROVAL_UNREACHABLE_HINT =
+  "被拦：危险类工具调用无法核验身份/审批状态（服务不可达或凭据缺失）——安全向拒；稍后重试，若持续请经 post(kind=question) 报派发方。";
+
+/** F225 姊妹腿同步判定（纯函数；服务查询异步核验归 index 接线）：
+ * 类目外/非 worker（含拉取证实的主会话）→放行；worker＋危险＋引用→verify；
+ * worker＋危险＋无引用→APPROVAL_HINT；身份未知（无 cred 且拉取未证实 not_worker）
+ * →fail-closed。pull 参数与 shouldBlock 同口径（PullReason｜null）。 */
+export type DangerVerdict =
+  | { kind: "pass" }
+  | { kind: "deny"; hint: string }
+  | { kind: "verify"; approval: string };
+
+export function dangerGate(
+  cred: Cred | undefined | null,
+  category: string | null,
+  approvalRef: string | null,
+  pull: string | null,
+): DangerVerdict {
+  if (category === null) return { kind: "pass" }; // 类目外零打扰
+  if (cred?.role === "worker") {
+    return approvalRef
+      ? { kind: "verify", approval: approvalRef }
+      : { kind: "deny", hint: APPROVAL_HINT };
+  }
+  if (cred) return { kind: "pass" }; // dispatcher/root＝批准方，不受辖
+  if (pull === "not_worker") return { kind: "pass" }; // 拉取证实非在飞 worker＝主会话
+  return { kind: "deny", hint: APPROVAL_UNREACHABLE_HINT }; // 未知身份 fail-closed
+}
+
+/** F225 verify 态核验后的拒因分流（结构化拒因回流模型——NO_CRED_HINT 先例）：
+ * 不可达→fail-closed＋重试指引；状态非 approved（pending/rejected/expired/
+ * not_found）→点名状态＋换 key 指引（同 approval_key 幂等返原行——终态后
+ * 重登须换新 key 或不带 key）；hash 不匹配→spec 绑定点名（须按原 spec 逐字
+ * 重发或重新登记）。三态均回流 approval_request 协议引导。 */
+export function approvalDenyHint(
+  check: { status: string; match: boolean } | null,
+  approval: string,
+): string {
+  if (check === null) {
+    return `被拦：批准 ${approval} 状态查询不可达（安全向拒）——稍后按原 spec 重携引用重试；若持续请经 post(kind=question) 报派发方。`;
+  }
+  if (check.status !== "approved") {
+    const tail = check.status === "not_found"
+      ? "引用无效（approval 不存在）——重新走 approval_request 登记"
+      : `未获批准${check.status === "expired" ? "（已过期）" : ""}——重新走 approval_request 登记`;
+    return `被拦：批准 ${approval} 状态=${check.status}${tail}；注意同 approval_key 幂等返原行，终态后重登须换新 key 或不带 key。`;
+  }
+  return `被拦：批准 ${approval} 与本次调用 spec 不匹配（hash 绑定）——须按登记 spec 逐字重发；动作已变则重新走 approval_request。`;
+}
+
 /** 邮件外呼缝：默认真 subprocess（30s 超时同 health.send_email 口径），测试注入 fake runner。 */
 export type MailRunner = (cmd: string[], inputText: string) => Promise<void>;
 let mailRunner: MailRunner | null = null;

@@ -109,6 +109,7 @@ verify 是唯一质量闸（无人把关，兜底＝原子回滚＋审计）。�
 ## 8. 禁手清单
 
 - **不直写仓**：无凭据 edit/write 必被闸拒（拒因含派发引导）；bash 不拦但同属禁手——兜底是 verify 门＋审计＋纪律。
+- **危险类工具先批后用（Req: F225）**：git push／rm／git reset --hard 等危险类调用被插件门拦（写闸姊妹腿）——worker 走 approval_request 协议（登记 spec→结束回合等批准→携 _approval 按原 spec 重发），hash 绑定走服务权威查询；主会话不受限（你是批准方，勿代 worker 批自己）。
 - **不手动合并**：无 merge 工具，合并仅由服务自动门执行（ff-only）。
 - **不拨 enforce**：on/off 是人的权限（仅 root 牌），非 root 调用必拒 403＋auth_denied 审计。
 - **不删任务记录**：只许 cancel／closed，无删除面。

@@ -518,6 +518,17 @@ class TestDispatch(_Base):  # 断言5
         self.assertIn("此路不通", boot)  # F173 类型化写法引导：认领/此路不通/确认前缀
         self.assertIn("collision", boot)  # F173 撞车回处置：只读参考对方 env，合并门终裁
 
+    def test_boot_carries_approval_protocol_line(self):  # Req: F225（危险工具协议三步）
+        """BOOT 含危险工具审批协议行：登记 spec→等批准→携引用按原 spec 重发
+        （关键词锚：approval_request＋_approval＋AGORA_APPROVAL）。"""
+        tid = self.mk(verify={"cmd": "true"})
+        self.svc.dispatch(tid, DISPATCHER, "dispatcher")
+        boot = self.oc.boots[-1]
+        self.assertIn("approval_request", boot)  # ①登记协议
+        self.assertIn("结束回合", boot)  # ②等批准回流（勿挂回合等人）
+        self.assertIn("_approval", boot)  # ③重发携带引用（MCP 字段形态）
+        self.assertIn("AGORA_APPROVAL", boot)  # ③重发携带引用（bash 前缀形态）
+
     def test_can_spawn_failure_recycles_new_env(self):
         tid = self.mk(verify={"cmd": "true"})
         self.oc.fail = True

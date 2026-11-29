@@ -31,13 +31,17 @@ backend_unavailable 归显式 orphan(sid, reason)（外部信号面——health/
 protocol 后端专用（native 归 T15 spike，未派发）：backend 恒 "protocol"、
 native_request_id 恒 None、question＝business_action（原生 question 禁，
 设计 §7）、metadata 白名单 task/business_action/reason/timeout_seconds/
-approval_key 不复制任意字段。
+approval_key/spec（Req: F225 +spec——危险工具门 hash 绑定原文）不复制任意
+字段。approval_check 查询腿（Req: F225）：按 approval+task+spec 回放状态
+与 match（_norm_spec 归一化双面同规，hash 比对服务侧单源）。
 
 分层（§1）：ApprovalRepo/Notifier 构造注入——不 import access/storage
 （架构守卫 test_architecture.py），零 SQL；在线注入（OC 调用）必在 UoW 外
 （经 messaging dispatch，提交后 at-least-once）。
 """
 import dataclasses
+import json
+import re
 import secrets
 import time
 import typing
@@ -51,6 +55,7 @@ SESSION_PENDING_MAX = 8    # 每 session pending 上限（设计 §7 pending≥8
 BA_MAX = 256               # business_action 上限
 REASON_MAX = 2000          # reason 上限
 KEY_MAX = 200              # approval_key 上限
+SPEC_MAX = 2000            # Req: F225 spec（序列化 JSON）上限——命令面防膨胀
 ROOT_SID_DEFAULT = "root"  # 镜像 authsvc.ROOT_SID（分层禁 import——compose
                            # 构造注入对齐单源；daemon 身份不参与 rebind 判定）
 TASK_TERMINAL = frozenset({"merged", "closed", "cancelled"})
@@ -63,6 +68,88 @@ EV_EXPIRED = "approval_expired"
 EV_ORPHANED = "approval_orphaned"
 EV_RECONCILED = "approval_reconciled"
 EV_DENIED = "auth_denied"
+
+
+# ---- Req: F225 危险工具门 spec 绑定（hash 比对的规范化单源——服务侧独占，
+# 插件门只发原 spec，跨语言漂移面为零） ----
+
+_SPEC_ENV = "AGORA_APPROVAL"   # bash 命令前缀形态的批准引用（core/danger.ts 同名镜像）
+
+
+def _valid_spec(spec):
+    """approval_request 载荷校验：None（不带）或 {tool: 1-64 可打印 str,
+    input: dict——值域 JSON 标量且字符串可打印}；序列化上限 SPEC_MAX。
+    规范化不在此发生（存原文归审计）。字符串可打印＝入消息/日志面
+    （_ask_body spec 预览）不可伪造行结构。"""
+    if spec is None:
+        return None
+    if not isinstance(spec, dict) or "tool" not in spec or "input" not in spec:
+        raise ContractError(
+            "invalid_argument", "spec 须为对象 {tool: string, input: object}")
+    tool, inp = spec["tool"], spec["input"]
+    if (not isinstance(tool, str) or not tool or len(tool) > 64
+            or not tool.isprintable() or not isinstance(inp, dict)):
+        raise ContractError(
+            "invalid_argument", "spec 须为对象 {tool: string, input: object}")
+    if len(json.dumps(spec, ensure_ascii=False)) > SPEC_MAX:
+        raise ContractError(
+            "invalid_argument",
+            f"spec 序列化超 {SPEC_MAX} 字符上限（命令面防膨胀）")
+    if not _spec_values_ok(inp):
+        raise ContractError(
+            "invalid_argument", "spec.input 字符串值须可打印（无控制字符）")
+    return spec
+
+
+def _spec_values_ok(v):
+    """JSON 标量/容器递归判：字符串 isprintable，其余结构递归（嵌套深极小
+    ——序列化上限已挡膨胀）。"""
+    if isinstance(v, str):
+        return v.isprintable()
+    if isinstance(v, list):
+        return all(_spec_values_ok(x) for x in v)
+    if isinstance(v, dict):
+        return all(_spec_values_ok(x) for x in v.values())
+    return v is None or isinstance(v, (int, float, bool))
+
+
+def _strip_approval_env(cmd):
+    """剥命令前缀的 AGORA_APPROVAL= 赋值（含引号形态），按段（&&/||/;/|）逐段。
+    镜像 core/danger.ts 的提取语义：引用是门元数据不是命令语义，双面同剥。"""
+    out = []
+    for chunk in re.split(r"(&&|\|\||;|\|)", cmd):
+        if chunk in ("&&", "||", ";", "|"):
+            out.append(chunk)
+            continue
+        out.append(re.sub(
+            r"(^|\n)[ \t]*" + _SPEC_ENV
+            + r"=(?:\"[^\"]*\"|'[^']*'|\S+)[ \t]*",
+            r"\1", chunk))
+    return "".join(out)
+
+
+def _norm_spec(spec):
+    """spec 归一化（check 双面同规）：剥 input 的 _-前缀键＋命令前缀引用
+    赋值（含其紧邻空白）。无空白折叠/分隔符重排——spec 绑定按字面精确
+    （引号内空白差异即不匹配：登记 A 执行 B 的碰撞面按最严关）。非
+    {tool,input} 形→None（含 F210 存量行 spec 缺席——match 恒 false 安全向）。"""
+    if not isinstance(spec, dict):
+        return None
+    tool, inp = spec.get("tool"), spec.get("input")
+    if not isinstance(tool, str) or not isinstance(inp, dict):
+        return None
+    clean = {k: v for k, v in inp.items() if not k.startswith("_")}
+    if isinstance(clean.get("command"), str):
+        clean["command"] = _strip_approval_env(clean["command"]).strip()
+    return {"tool": tool, "input": clean}
+
+
+def _canon_spec(spec):
+    """canonical JSON（sort_keys＋紧分隔＋ensure_ascii=False）：数值表示
+    （1 vs 1.0）与 bool/int（true vs 1）在此分野——比 Python == 更严，
+    spec 绑定按 JSON 字面精确。"""
+    return json.dumps(spec, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
 
 
 class ApprovalRepo(typing.Protocol):
@@ -108,6 +195,7 @@ class ApprovalService:
         reason = params.get("reason")
         timeout = params.get("timeout_seconds")
         key = params.get("approval_key")
+        spec = params.get("spec")  # Req: F225 危险工具门 spec 绑定
         now = self._clock()
         if (not isinstance(ba, str) or not ba or len(ba) > BA_MAX
                 or not ba.isprintable()):
@@ -135,6 +223,7 @@ class ApprovalService:
             raise ContractError(
                 "invalid_argument",
                 f"approval_key 须为非空字符串（≤{KEY_MAX} 字符、无控制字符）")
+        spec = _valid_spec(spec)  # Req: F225 形状/上限（None＝不带 spec 的旧载荷）
         tid = params.get("task")
         if not tid:
             raise ContractError("invalid_argument", "缺字段: 'task'")
@@ -148,7 +237,7 @@ class ApprovalService:
         approval = Approval(id=aid, task_id=task.id, requester_sid=actor_sid,
                             backend="protocol", state=ApprovalState.PENDING,
                             question=ba, metadata=self._meta(
-                                task.id, ba, reason, timeout, key),
+                                task.id, ba, reason, timeout, key, spec),
                             deadline_ms=deadline, created_ms=now)
         self._fire_fp("approval_request", "before", approval=aid)
         with self._store.uow():
@@ -167,7 +256,7 @@ class ApprovalService:
             if key is not None:
                 hit = self._for_key(task.id, key)
                 if hit is not None:
-                    if not self._same_payload(hit, ba, reason, timeout):
+                    if not self._same_payload(hit, ba, reason, timeout, spec):
                         raise ContractError(
                             "conflict",
                             f"approval_key {key!r} 已用于本任务他 approval"
@@ -291,6 +380,28 @@ class ApprovalService:
             out.append(sib)
             msgs.append(m)
         return out, msgs
+
+    # ---- approval_check（Req: F225 查询腿：插件门第二腿的服务权威面） ----
+
+    def check(self, approval_id, task_id, spec) -> dict:
+        """只读查询：按 approval＋task＋spec 回放批准状态与 hash 绑定判定。
+        门只保「批的才执行」（match 恒服务权威计算，调用方文本不作数），
+        不保「批了必执行」（漂移窗口为安全向残差）。幂等可重放（零状态改写）。
+        match＝任务绑定∧spec 规范化相等；spec 归一化（_norm_spec）双面同规：
+        剥 _-前缀键＋AGORA_APPROVAL= 前缀赋值（含其紧邻空白）——重发携引用形态与
+        登记原文自然对齐。F210 存量无 spec 行 match 恒 false（安全向）。"""
+        approval = self._store.get_approval(approval_id)
+        if approval is None:
+            raise ContractError("not_found",
+                                f"approval {approval_id} 不存在",
+                                {"approval": approval_id})
+        stored = _norm_spec((approval.metadata or {}).get("spec"))
+        incoming = _norm_spec(spec)
+        match = (stored is not None and incoming is not None
+                 and approval.task_id == task_id
+                 and _canon_spec(stored) == _canon_spec(incoming))
+        return {"approval": approval.id, "status": approval.state.value,
+                "task": approval.task_id, "match": match}
 
     # ---- 扫描（对账/孤儿/过期；节奏归装配线程）----
 
@@ -445,13 +556,17 @@ class ApprovalService:
     # ---- 内部 ----
 
     @staticmethod
-    def _meta(task_id, ba, reason, timeout, key):
-        """metadata 白名单（设计 §7：不复制任意原生字段）——固定五键形；
-        reason 空串归一 None（与 _same_payload 重试侧同口径——OCR round1：
-        空串重试比 None 会误 409 破幂等）。"""
-        return {"task": task_id, "business_action": ba,
+    def _meta(task_id, ba, reason, timeout, key, spec=None):
+        """metadata 白名单（设计 §7：不复制任意原生字段）——固定六键形
+        （Req: F225 +spec）；reason 空串归一 None（与 _same_payload 重试侧
+        同口径——OCR round1：空串重试比 None 会误 409 破幂等）。spec 存
+        原文（审计面），比对规范化归 check。"""
+        meta = {"task": task_id, "business_action": ba,
                 "reason": reason or None,
                 "timeout_seconds": timeout, "approval_key": key}
+        if spec is not None:
+            meta["spec"] = spec
+        return meta
 
     def _for_key(self, task_id, key):
         """(task_id, approval_key) 命名空间查（同 timer_for_key 语义；键
@@ -463,11 +578,18 @@ class ApprovalService:
         return None
 
     @staticmethod
-    def _same_payload(existing, ba, reason, timeout):
+    def _same_payload(existing, ba, reason, timeout, spec=None):
         meta = existing.metadata or {}
+        # Req: F225 spec 比对走 _canon_spec（与 check 腿同口径——Python ==
+        # 判 1==1.0/True==1 为等会误吞「异载荷」破坏同键幂等语义）
+        old_spec = meta.get("spec")
+        spec_eq = (old_spec is None and spec is None) or (
+            isinstance(old_spec, dict) and isinstance(spec, dict)
+            and _canon_spec(old_spec) == _canon_spec(spec))
         return (meta.get("business_action") == ba
                 and meta.get("reason") == (reason or None)
-                and meta.get("timeout_seconds") == timeout)
+                and meta.get("timeout_seconds") == timeout
+                and spec_eq)
 
     def _permit_request(self, actor_sid, role, task):
         ok = (role == "root"
@@ -484,8 +606,20 @@ class ApprovalService:
 
     @staticmethod
     def _ask_body(ap, reason):
+        """审批请求消息体。Req: F225 附 spec 预览行——批准方所见即 hash 所
+        绑（人审描述文本而盲签 spec＝刹车无作用对象）；单行压平截断
+        （spec 值已过可打印校验，压平兜底不伪造行结构）。"""
         text = (f"[agora] approval {ap.id}\n"
                 f"business_action: {ap.question}")
+        spec = (ap.metadata or {}).get("spec")
+        if isinstance(spec, dict) and isinstance(spec.get("tool"), str):
+            inp = spec.get("input")
+            cmd = (inp.get("command") if isinstance(inp, dict) else None)
+            body = (cmd if isinstance(cmd, str)
+                    else " ".join(cmd) if isinstance(cmd, list)
+                    else json.dumps(inp, ensure_ascii=False))
+            flat = " ".join(str(body).split())[:200]
+            text += f"\nspec: {spec['tool']} {flat}"
         return text + (f"\nreason: {reason}" if reason else "")
 
     @staticmethod
@@ -500,7 +634,9 @@ class ApprovalService:
 
     def _new_aid(self):
         ids = {x.id for x in self._store.approvals_all()}
-        while (aid := "ap-" + secrets.token_hex(3)) in ids:
+        # Req: F225 32-hex（token_hex(8)）：/approval_check 无鉴权信息面下
+        # 提高不可猜面（F210 6-hex 枚举 oracle 收口；aid 形状无契约钉死）
+        while (aid := "ap-" + secrets.token_hex(8)) in ids:
             pass
         return aid
 
