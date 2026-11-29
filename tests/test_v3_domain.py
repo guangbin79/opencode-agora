@@ -58,7 +58,8 @@ class TestEntities(unittest.TestCase):
                                    "target_branch", "attempt",
                                    "local_status", "error",
                                    "conflict_files", "delivered_at_ms",  # F144
-                                   "handoff_at_ms"},
+                                   "handoff_at_ms",
+                                   "origin_ahead"},  # F110/F171（Req: F213）
             domain.GateState: {"in_gate", "gate_env", "pending_cancel",
                                "pending_cancel_reason", "gate_artifact",
                                "review_cache", "review_fail_streak",

@@ -35,7 +35,7 @@ from agorad.gatedelivery import (GateDeliveryService, _append_roster,
                                  _auto_ignore_patterns, dirty_face_detail,
                                  dirty_face_warning)
 from agorad.messaging import MessagingService
-from agorad.storage import Storage
+from agorad.storage import SCHEMA_VERSION, Storage
 from agorad.tasksvc import TaskService
 from tests import v3_harness as harness
 
@@ -48,7 +48,7 @@ SAFE_OPS = {"contains", "is_ancestor", "head", "local_branch_sha",
             "build_integration_at", "merge_ff", "rebase_onto",
             "materialize_checkout", "advance_local_target", "delivery_lock",
             "remove_integration", "remove_env", "status_records",
-            "diff_paths"}
+            "diff_paths", "publication"}
 
 
 class LockStub:
@@ -90,6 +90,7 @@ class GitxDeliveryStub:
         self.on_rebase = None              # rebase 前副作用钩（模拟基漂移）
         self.calls = []
         self.removed_envs = set()
+        self.publication_ahead = 0          # Req: F110/F171 出版对账投影
         self._gate_head = None
 
     def _ok(self):
@@ -182,6 +183,10 @@ class GitxDeliveryStub:
     def diff_paths(self, repo_dir, a, b):
         self._rec("diff_paths", repo_dir, a, b)
         return list(self.diff_paths_value)
+
+    def publication(self, repo_dir, branch=None):  # Req: F110/F171
+        self._rec("publication", repo_dir, branch)
+        return {"branch": branch or BRANCH, "ahead": self.publication_ahead}
 
     def apply_ignore_roster(self, repo_dir, patterns):
         self._rec("apply_ignore_roster", repo_dir, list(patterns))
@@ -368,6 +373,17 @@ class TestManagedGreen(_Base):  # 断言1/2/4
         self.assertIn("closed", self.events(tid))
         self.assertTrue(any("local=synced" in self.text(m)
                             for m in self.messages(DISPATCHER)))
+
+    def test_green_records_origin_ahead_publication(self):
+        # Req: F110/F171 出版对账：_finish_delivered UoW 外采集（§4 禁子进程
+        # ——桩 _ok 断言在案）、in-key 0 起、落账随交付同 UoW
+        tid = self.seed("ag-m1b")
+        self.gitx.publication_ahead = 2
+        self.green_script()
+        self.set_anchor(tid)
+        self.assertEqual(self.gate.run(tid), "merged")
+        self.assertEqual(self.storage.get_task(tid).delivery.origin_ahead, 2)
+        self.assertIn(("publication", "/repo", BRANCH), self.gitx.calls)
 
     def test_green_revokes_credential_and_reclaims_env(self):
         tid = self.seed("ag-m2")
@@ -1308,8 +1324,10 @@ class TestSchemaUpgrade(unittest.TestCase):  # 评审环 R1 B1：v3→v4 补列�
                 "PRAGMA table_info(task_delivery)")}
             self.assertIn("conflict_files_json", cols)
             self.assertIn("delivered_at_ms", cols)  # Req: F144 v5 迁移
+            self.assertIn("origin_ahead", cols)  # Req: F110/F171 v9 迁移
             self.assertEqual(st.open_reader().execute(
-                "PRAGMA user_version").fetchone()[0], 8)  # v6/v7/F130 v8
+                "PRAGMA user_version").fetchone()[0],
+                SCHEMA_VERSION)  # v6/v7/v8/v9 逐代推进
             with st.uow():
                 st.upsert_task(domain.Task(
                     id="ag-u1", state="done",

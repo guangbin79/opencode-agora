@@ -1,0 +1,47 @@
+{
+ "meta": {
+  "started": "2026-11-29T11:06:30",
+  "root": "/tmp/opencode/f213-oc-ky77x_4r",
+  "repo": "/home/guangbin/opencode-agora__wt-ag-bc1f05-guangbin-Feng7000-97da1e24__11290838w8tr",
+  "scenarios": [
+   "s1_full_chain",
+   "s2_crash_reinject",
+   "s3_stall_ladder",
+   "s4_approval_chain"
+  ],
+  "opencode_model": "zai-coding-plan/glm-5.3-flash",
+  "finished": "2026-11-29T11:54:59",
+  "all_ok": true
+ },
+ "stages": [
+  {
+   "stage": "s1_full_chain",
+   "started": "11:06:31",
+   "ok": true,
+   "task": "ag-9b6f27",
+   "commit": "7c7a704c01b280bf9b8045e0f2651b307b11db25"
+  },
+  {
+   "stage": "s2_crash_reinject",
+   "started": "11:07:40",
+   "ok": true,
+   "task": "ag-47220c",
+   "commit": "109704a7e574f720cca8762b64341834fe787838"
+  },
+  {
+   "stage": "s3_stall_ladder",
+   "started": "11:11:15",
+   "ok": true,
+   "task": "ag-7acef0",
+   "old_worker": "ses_ddab6ed44ffecghowMAVEoKpd1",
+   "new_worker": "ses_dda91af7dffel5IhRdTrcr9N90"
+  },
+  {
+   "stage": "s4_approval_chain",
+   "started": "11:53:50",
+   "ok": true,
+   "task": "ag-0d40ce",
+   "approval": "ap-869467"
+  }
+ ]
+}

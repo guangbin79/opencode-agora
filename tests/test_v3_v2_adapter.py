@@ -501,10 +501,11 @@ class TestDetailRowF144(unittest.TestCase):
     _FULL = {
         "state", "title", "goal", "worker_sid", "dispatcher_sid", "root_sid",
         "chain_depth", "last_seen", "created", "updated", "project_dir",
-        "target_branch", "req_id", "model", "quick", "deliverable",
-        "client_key", "after", "delivery", "env_dir", "env_base", "commit",
-        "rebased_from", "verify", "verify_pending", "verify_base_exempt",
-        "review_cmd", "waiting_on", "fail_streak", "in_gate", "gate_env"}
+        "target_branch", "req_id", "model", "quick", "harness",  # F184 恒在键
+        "deliverable", "client_key", "after", "delivery", "env_dir",
+        "env_base", "commit", "rebased_from", "verify", "verify_pending",
+        "verify_base_exempt", "review_cmd", "waiting_on", "fail_streak",
+        "in_gate", "gate_env"}
 
     def test_full_row_key_set(self):
         t = domain.Task(id="ag-9", state="closed", title="t", goal="g",
@@ -516,7 +517,8 @@ class TestDetailRowF144(unittest.TestCase):
                             cmd="true", state="registered",
                             registered_by="root", registered_at_ms=1000300),
                         delivery=domain.DeliveryState(
-                            status="delivered", delivered_at_ms=1000500),
+                            status="delivered", delivered_at_ms=1000500,
+                            origin_ahead=2),
                         gate=domain.GateState(
                             gate_resource={"waiting": False, "resource": "/r",
                                            "limit": 1, "slot": 0},
@@ -528,6 +530,13 @@ class TestDetailRowF144(unittest.TestCase):
                                                  "gate_artifact"})
         self.assertEqual(row["verify"]["registered_at"], 1000.3)
         self.assertEqual(row["delivery"]["delivered_at"], 1000.5)
+        # Req: F110/F171 出版对账投影：in-key 0 起、None（不可得降级）缺席
+        self.assertEqual(row["delivery"]["origin_ahead"], 2)
+        self.assertNotIn(
+            "origin_ahead",
+            adapter.task_row(domain.Task(
+                id="ag-y", delivery=domain.DeliveryState(
+                    status="delivered")))["delivery"])
         self.assertEqual(row["fail_streak"], 0)
         self.assertNotIn("review_fail_streak", row)
         self.assertNotIn("verify_budget", row)

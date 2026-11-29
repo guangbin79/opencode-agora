@@ -30,7 +30,7 @@ from agorad.domain import (Approval, ApprovalState, Artifact, BaseProbe,
                            GateState, MailCursor, Message, Task, Timer,
                            TimerState, VerifySpec, epoch_ms)
 
-SCHEMA_VERSION = 8  # v8＝task_gate.infra_grace/infra_backstop＋tasks.blocked_reason（Req: F130）；v7＝tasks.harness（Req: F184）；v6＝timers.body/created_by/client_key（Req: F145）；v5＝task_delivery.delivered_at_ms（F144）；v4＝conflict_files_json（F137）；v3＝14 表基线
+SCHEMA_VERSION = 9  # v9＝task_delivery.origin_ahead（Req: F110/F171 出版对账，F213 差分收官）；v8＝task_gate.infra_grace/infra_backstop＋tasks.blocked_reason（Req: F130）；v7＝tasks.harness（Req: F184）；v6＝timers.body/created_by/client_key（Req: F145）；v5＝task_delivery.delivered_at_ms（F144）；v4＝conflict_files_json（F137）；v3＝14 表基线
 BUSY_TIMEOUT_MS = 5000
 
 # 设计 §4 表清单（枚举权威，14 名；任务页计数「15」系笔误）
@@ -73,7 +73,8 @@ CREATE TABLE IF NOT EXISTS task_delivery(
   attempt INTEGER NOT NULL DEFAULT 0,
   local_status TEXT NOT NULL DEFAULT 'pending', error TEXT,
   conflict_files_json TEXT, delivered_at_ms INTEGER,  -- Req: F144 delivered_at
-  handoff_at_ms INTEGER);  -- Req: F144 external handoff_at
+  handoff_at_ms INTEGER,  -- Req: F144 external handoff_at
+  origin_ahead INTEGER);  -- Req: F110/F171 出版对账（v9，F213 差分收官）
 CREATE TABLE IF NOT EXISTS task_gate(
   task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
   in_gate INTEGER NOT NULL DEFAULT 0, gate_env TEXT,
@@ -258,6 +259,9 @@ class Storage:
                     if "handoff_at_ms" not in cols:  # v5（Req: F144）
                         conn.execute("ALTER TABLE task_delivery "
                                      "ADD COLUMN handoff_at_ms INTEGER")
+                    if "origin_ahead" not in cols:  # v9（Req: F110/F171）
+                        conn.execute("ALTER TABLE task_delivery "
+                                     "ADD COLUMN origin_ahead INTEGER")
                     tcols = {r[1] for r in conn.execute(
                         "PRAGMA table_info(timers)")}
                     if "body" not in tcols:  # v6（Req: F145）
@@ -310,6 +314,11 @@ class Storage:
                         "INSERT OR IGNORE INTO schema_migrations "
                         "VALUES(?,?,?)",
                         (8, "v8-gate-infra-grace",
+                         epoch_ms(time.time())))
+                    conn.execute(
+                        "INSERT OR IGNORE INTO schema_migrations "
+                        "VALUES(?,?,?)",
+                        (9, "v9-delivery-origin-ahead",
                          epoch_ms(time.time())))
                     conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                     conn.execute("COMMIT")
@@ -430,13 +439,15 @@ class Storage:
             c.execute(
                 "INSERT INTO task_delivery(task_id,mode,status,commit_sha,base,"
                 "target_branch,attempt,local_status,error,conflict_files_json,"
-                "delivered_at_ms,handoff_at_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "delivered_at_ms,handoff_at_ms,origin_ahead) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (t.id, t.delivery.mode, t.delivery.status, t.delivery.commit,
                  t.delivery.base, t.delivery.target_branch, t.delivery.attempt,
                  t.delivery.local_status, t.delivery.error,
                  _json(t.delivery.conflict_files)
                  if t.delivery.conflict_files else None,
-                 t.delivery.delivered_at_ms, t.delivery.handoff_at_ms))
+                 t.delivery.delivered_at_ms, t.delivery.handoff_at_ms,
+                 t.delivery.origin_ahead))
         art = None if t.gate.gate_artifact is None else {
             k: v for k, v in dataclasses.asdict(t.gate.gate_artifact).items()
             if k != "task_id"}
@@ -487,7 +498,7 @@ class Storage:
                      "timeout_s,timeout_source FROM task_verify WHERE task_id=?")
         delivery = one("SELECT mode,status,commit_sha,base,target_branch,"
                        "attempt,local_status,error,conflict_files_json,"
-                       "delivered_at_ms,handoff_at_ms "
+                       "delivered_at_ms,handoff_at_ms,origin_ahead "
                        "FROM task_delivery WHERE task_id=?")
         g = one("SELECT in_gate,gate_env,pending_cancel,"
                 "pending_cancel_reason,gate_artifact_json,review_cache_json,"
@@ -513,7 +524,8 @@ class Storage:
                                     conflict_files=json.loads(delivery[8])
                                     if delivery[8] else None,
                                     delivered_at_ms=delivery[9],
-                                    handoff_at_ms=delivery[10])
+                                    handoff_at_ms=delivery[10],
+                                    origin_ahead=delivery[11])
                       if delivery else None),
             probe=BaseProbe(**json.loads(g[7])) if g[7] else None,
             gate=GateState(

@@ -981,5 +981,118 @@ class TestStatus(unittest.TestCase):
         self.assertIn("class=busy_round", p.stdout)  # 空集降级＝非候选，判读照常
 
 
+class TestV3StackCli(unittest.TestCase):
+    """Req: F213 A 类锚 v3 面吸收（Task 0 §3.2 条6）：F104 CLI wait 谓词经
+    v3 栈（V3Stack git 后端＋serverv3）真驱动——discover（service.json
+    v3 形）/watch/status/cancel（含 F28 busy 闸）全链对活栈；stub agorad
+    段（v2 形状）按删除保护清单保护至 F214。"""
+
+    def setUp(self):
+        from agorad import compose, serverv3
+        from agorad.access.oc import Oc
+        from tests.stub_opencode import StubOpencode
+        from tests.test_mcp_shell import FakeGitx, ok_runner
+        self.home = Path(tempfile.mkdtemp())
+        self.stub = StubOpencode()
+        self.stub.start()
+        for sub in ("state", "state/messages", "wiki", ".agora",
+                    "credentials"):
+            (self.home / sub).mkdir(parents=True, exist_ok=True)
+        self.stack = compose.V3Stack(
+            self.home, oc=Oc(self.stub.base_url), gitx=FakeGitx(),
+            runner=ok_runner, backend="git",
+            anchor_reader=lambda env: {"head": "abc123", "base": "bbb111",
+                                       "clean": True})
+        self.stack.start()
+        self.token = (self.stack.root_token
+                      or self.stack.auth.token_for("root"))
+        self.serv = serverv3.make_server_v3(self.stack)
+        threading.Thread(target=self.serv.serve_forever,
+                         kwargs={"poll_interval": 0.02}, daemon=True).start()
+
+    def tearDown(self):
+        try:
+            self.serv.shutdown()
+            self.serv.server_close()
+        finally:
+            try:
+                self.stack.close()
+            finally:
+                self.stub.stop()
+                shutil.rmtree(self.home, ignore_errors=True)
+
+    def http(self, path, body, token=None):
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.serv.server_address[1]}{path}",
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json",
+                     "X-Agora-Token": token or self.token}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def mk_task(self, goal="g"):
+        st, r = self.http("/task_create", {"goal": goal, "title": "t",
+                                           "project_dir": "/repo",
+                                           "verify_cmd": "true"})
+        self.assertEqual(st, 200, r)
+        return r["task"]
+
+    def cli(self, *args, timeout=60):
+        env = dict(os.environ, AGORA_HOME=str(self.home),
+                   AGORA_WAIT_TIMEOUT="3")
+        return subprocess.run([sys.executable, str(ROOT / "agora"), *args],
+                              capture_output=True, text=True, env=env,
+                              cwd=str(ROOT), timeout=timeout)
+
+    def test_watch_once_inflight_exit_one_then_terminal_zero(self):  # Req: F104
+        tid = self.mk_task()
+        st, _ = self.http("/task_dispatch", {"task": tid})
+        self.assertEqual(st, 200)
+        p = self.cli("watch", tid, "--once")
+        self.assertEqual(p.returncode, 1, p.stderr)  # dispatched＝在飞
+        self.assertIn(f"in-flight: dispatched", p.stdout)
+        st, _ = self.http("/task_cancel", {"task": tid, "force": True})
+        self.assertEqual(st, 200)
+        p = self.cli("watch", tid, "--once")
+        self.assertEqual(p.returncode, 0, p.stderr)  # cancelled＝终态
+        self.assertIn("cancelled", p.stdout)
+
+    def test_status_json_face_on_live_stack(self):  # Req: F28（cancel 前判读）
+        tid = self.mk_task()
+        st, _ = self.http("/task_dispatch", {"task": tid})
+        self.assertEqual(st, 200)
+        p = self.cli("status", tid, "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        row = json.loads(p.stdout.strip().splitlines()[-1])
+        self.assertEqual(row["state"], "dispatched")
+
+    def test_cancel_busy_gate_then_force(self):  # Req: F104/F28 真栈面
+        tid = self.mk_task()
+        st, _ = self.http("/task_dispatch", {"task": tid})
+        self.assertEqual(st, 200)
+        wsid = self.stack.storage.get_task(tid).worker_sid
+        with self.stub.lock:  # F28 探测面拨杆：updated>idle＝回合进行中
+            self.stub.sessions[wsid]["busy"] = True
+        p = self.cli("cancel", tid)
+        self.assertEqual(p.returncode, 1, p.stderr)  # busy 拒（hint --force）
+        self.assertIn("worker_busy", p.stdout)
+        self.assertEqual(self.stack.storage.get_task(tid).state, "dispatched")
+        p = self.cli("cancel", tid, "--force")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.stack.storage.get_task(tid).state, "cancelled")
+
+    def test_dispatch_waits_then_times_out_inflight(self):  # Req: F64
+        tid = self.mk_task()
+        p = self.cli("dispatch", tid)  # AGORA_WAIT_TIMEOUT=3：stub worker
+        # 零产出→在飞到点（派发受理＋阻塞谓词双面真栈实证）
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual(self.stack.storage.get_task(tid).state, "dispatched")
+
+
 if __name__ == "__main__":
     unittest.main()

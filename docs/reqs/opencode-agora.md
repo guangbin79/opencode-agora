@@ -247,6 +247,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F210 v3 T16 approvals 服务本体＋git 对象族＋端点接线（2026-11-29，ag-724763） → entries/F210.md
 - F211 v3 切换 1.4：F57 usage 经济投影平移（2026-11-29，ag-85489f） → entries/F211.md
 - F212 v3 切换 1.5：小项收口＋F99/F123 卫生搬家（2026-11-29，ag-63bb85） → entries/F212.md
+- F213 v3 切换 Phase 3：差分收官硬门（2026-11-29，ag-bc1f05） → entries/F213.md
 - F215 v3 切换附加：派生平铺视图 view/（增量毫秒级，2026-11-29，ag-9410f3） → entries/F215.md
 - F217 dsh/pi 记忆拦截位探针（2026-11-29，ag-bfa9a0） → entries/F217.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md

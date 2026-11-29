@@ -108,6 +108,8 @@ def _delivery_row(d):
         row["delivered_at"] = _seconds(d.delivered_at_ms)
     if d.handoff_at_ms is not None:
         row["handoff_at"] = _seconds(d.handoff_at_ms)
+    if d.origin_ahead is not None:  # Req: F110/F171 出版对账（v2 in-key 0 起）
+        row["origin_ahead"] = d.origin_ahead
     return row
 
 
@@ -170,6 +172,7 @@ def task_row_detail(t):
         "created": _seconds(t.created_ms), "updated": _seconds(t.updated_ms),
         "project_dir": t.project_dir, "target_branch": t.target_branch,
         "req_id": t.req_id, "model": t.model, "quick": t.quick,
+        "harness": t.harness,  # Req: F184 v2 账本行恒在键（detail 全字段镜像）
         "deliverable": t.deliverable, "client_key": t.client_key,
         "after": (t.after[0] if t.after else None),
         "delivery": None if t.delivery is None else _delivery_row(t.delivery),

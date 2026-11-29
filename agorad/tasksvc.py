@@ -767,9 +767,9 @@ class TaskService:
                 task = dataclasses.replace(task, cancel_reason=reason)
             task = self._merge_seen(task)
             self._store.upsert_task(task)
-            self._store.append_event(self._ev(
-                now, sid, EV_CANCELLED, tid,
-                {"reason": reason} if reason else None))
+            # Req: F213 差分收官：cancelled 审计行＝调用方单写（task_cancel
+            # 外层 note 事件/门尾 noop_confirmed/dependency_stopped 各自落
+            # 审计——v2 _cancel_one 同构不自带事件，settle 自写会双行）
             self._cancel_task_timers(tid, "cancelled", now)  # Req: F145
             revoke = None
             if task.worker_sid:

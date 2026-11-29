@@ -4,6 +4,10 @@
 HTTP 错误档→JSON-RPC 负数区 code（message 服务原文）；未知工具/缺牌壳内
 直错（不打服务）。夹具形态同 test_transport_httpd（假 gitx/锚/runner＋
 StubOpencode，root 牌 sid=main）。
+Req: F213 A 类锚 v3 面吸收（Task 0 §3.2 条6）：V3StackShellTest 经
+V3Stack（git 后端）＋serverv3 legacy 根路由驱动同套壳契约——F214 删
+v2/SQLite 后本文件存续的等价锚；v2 段（McpShellTest 族）按删除保护
+清单保护至 F214。
 """
 import io
 import json
@@ -15,6 +19,8 @@ import unittest
 from pathlib import Path
 
 import agora_mcp
+from agorad import compose, serverv3
+from agorad.access.oc import Oc
 from agorad.main import assemble
 from agorad.transport.httpd import _TOOLS, make_server
 from tests.stub_opencode import StubOpencode
@@ -470,6 +476,172 @@ class TestTaskWaitMcp(McpShellTest):
                               {"_token": wtok, "task": tid, "wait_on": dep})
         self.assertEqual(resp["error"]["code"],
                          agora_mcp.ERROR_CODES[403])  # 403→-32003 透传
+
+
+class V3StackShellTest(unittest.TestCase):
+    """Req: F213 A 类锚 v3 面吸收（§3.2 条6）：壳契约经 v3 栈（V3Stack
+    git 后端＋serverv3 legacy 根路由）驱动——错误档映射/透传/发现面与
+    v2 段同套断言（断言面经 stack.storage/board 而非 v2 app 内部）。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self._saved = {k: os.environ.get(k) for k in ("AGORAD_URL",
+                                                      "AGORA_HOME")}
+        self.stub = StubOpencode()
+        self.stub.start()
+        for sub in ("state", "state/messages", "wiki", ".agora",
+                    "credentials"):
+            (self.tmp / sub).mkdir(parents=True, exist_ok=True)
+        self.stack = compose.V3Stack(
+            self.tmp, oc=Oc(self.stub.base_url), gitx=FakeGitx(),
+            runner=ok_runner, backend="git",
+            anchor_reader=lambda env: {"head": "abc123", "base": "bbb111",
+                                       "clean": True})
+        self.stack.start()
+        self.root = (self.stack.root_token
+                     or self.stack.auth.token_for("root"))
+        self.serv = serverv3.make_server_v3(self.stack)
+        threading.Thread(target=self.serv.serve_forever,
+                         kwargs={"poll_interval": 0.02}, daemon=True).start()
+        os.environ["AGORAD_URL"] = (
+            f"http://127.0.0.1:{self.serv.server_address[1]}")
+
+    def tearDown(self):
+        try:
+            self.serv.shutdown()
+            self.serv.server_close()
+        finally:
+            try:
+                self.stack.close()
+            finally:
+                self.stub.stop()
+                shutil.rmtree(self.tmp, ignore_errors=True)
+                for k, v in self._saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+    def rpc(self, method, params=None, rid=1):
+        req = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            req["params"] = params
+        resp = agora_mcp.handle(req)
+        self.assertIsNotNone(resp)
+        return resp
+
+    def call_tool(self, name, arguments, rid=1):
+        return self.rpc("tools/call", {"name": name, "arguments": arguments},
+                        rid)
+
+    def result_of(self, resp):
+        return json.loads(resp["result"]["content"][0]["text"])
+
+    def mk(self):
+        tid = self.result_of(self.call_tool(
+            "task_create", {"_token": self.root, "goal": "g",
+                            "project_dir": "/repo", "verify_cmd": "true"}
+        ))["task"]
+        return tid
+
+    def row(self, tid):
+        t = self.stack.storage.get_task(tid)
+        self.assertIsNotNone(t)
+        return t
+
+    def test_tools_list_17_and_schemas(self):  # Req: F213（v2 段同锚）
+        tools = self.rpc("tools/list")["result"]["tools"]
+        names = [t["name"] for t in tools]
+        self.assertEqual(len(names), 17)  # 16 服务端＋壳层 sleep
+        self.assertEqual(set(names) - {"sleep"}, set(_TOOLS))
+        schema = {t["name"]: t for t in tools}
+        self.assertEqual(schema["post"]["inputSchema"]["required"],
+                         ["kind", "body"])
+        self.assertEqual(schema["task_wait"]["inputSchema"]["required"],
+                         ["task"])
+        self.assertEqual(schema["task_wait"]["inputSchema"]["properties"]
+                         ["wait_on"]["type"], ["string", "null"])
+
+    def test_create_dispatch_roundtrip_and_board(self):  # Req: F213
+        tid = self.mk()
+        self.assertEqual(self.row(tid).goal, "g")  # 服务真落库（git 账本）
+        self.call_tool("task_dispatch", {"_token": self.root, "task": tid})
+        self.assertEqual(self.row(tid).state, "dispatched")
+        r = self.call_tool("board", {"_token": self.root})
+        self.assertIn("buckets", self.result_of(r))
+        self.assertIn("age_rank", self.result_of(
+            self.call_tool("doctor", {"_token": self.root})))
+
+    def test_bad_token_401_with_server_message(self):  # Req: F213
+        r = self.call_tool("task_create", {"_token": "junk", "goal": "g",
+                                           "project_dir": "/repo"})
+        self.assertEqual(r["error"]["code"], agora_mcp.ERROR_CODES[401])
+        self.assertIn("无牌", r["error"]["message"])
+
+    def test_error_tiers_400_403_404(self):  # Req: F213（错误档映射核心）
+        r = self.call_tool("wiki_read", {"_token": self.root,
+                                         "path": "../secret"})
+        self.assertEqual(r["error"]["code"], agora_mcp.ERROR_CODES[400])
+        r = self.call_tool("task_create", {"_token": self.root, "goal": "g"})
+        self.assertEqual(r["error"]["code"], agora_mcp.ERROR_CODES[400])
+        self.assertIn("缺字段", r["error"]["message"])
+        r = self.call_tool("wiki_read", {"_token": self.root,
+                                         "path": "notes/none.md"})
+        self.assertEqual(r["error"]["code"], agora_mcp.ERROR_CODES[404])
+        tid = self.mk()  # v3 worker 牌须携带签发任务（authsvc 口径）
+        wtok, _ = self.stack.auth.issue("ses-w9", "worker", task_id=tid)
+        r = self.call_tool("enforce", {"_token": wtok, "on": False})
+        self.assertEqual(r["error"]["code"], agora_mcp.ERROR_CODES[403])
+        self.assertIn("role=worker", r["error"]["message"])
+        self.assertTrue(self.stack.enforce_on())  # 旗标未被拨动
+
+    def test_unknown_tool_and_missing_token_shell_errors(self):  # Req: F213
+        r = self.call_tool("merge", {"_token": self.root})
+        self.assertEqual(r["error"]["code"], -32602)  # 壳内直错≠404 档
+        r = self.call_tool("board", {})
+        self.assertEqual(r["error"]["code"], agora_mcp.ERROR_CODES[401])
+        self.assertIn("_token", r["error"]["message"])
+
+    def test_service_json_discovery_on_v3(self):  # Req: F213（发现面）
+        os.environ.pop("AGORAD_URL", None)
+        os.environ["AGORA_HOME"] = str(self.tmp)
+        r = self.call_tool("doctor", {"_token": self.root})
+        self.assertIn("age_rank", self.result_of(r))
+
+    def test_task_wait_passthrough_and_worker_denied(self):  # Req: F124
+        dep = self.mk()
+        self.call_tool("task_dispatch", {"_token": self.root, "task": dep})
+        self._worker_note(dep)
+        tid = self.mk()
+        self.call_tool("task_dispatch", {"_token": self.root, "task": tid})
+        self._worker_note(tid)
+        r = self.result_of(self.call_tool(
+            "task_wait", {"_token": self.root, "task": tid, "wait_on": dep}))
+        self.assertEqual(r, {"ok": True, "waiting_on": dep})
+        self.assertEqual(self.row(tid).waiting_on, dep)
+        wtok = self.stack.storage.get_credential(
+            self.row(tid).worker_sid).token
+        resp = self.call_tool(
+            "task_wait", {"_token": wtok, "task": tid, "wait_on": dep})
+        self.assertEqual(resp["error"]["code"],
+                         agora_mcp.ERROR_CODES[403])  # 403→-32003 透传
+
+    def _worker_note(self, tid):  # F124：受控等待仅 running——worker 开工面
+        cred = self.stack.storage.get_credential(self.row(tid).worker_sid)
+        self.assertIsNotNone(cred)  # dispatch 已签发（authsvc 缓存须 reload
+        wtok = cred.token  # ——测试直读 storage 免序依赖）
+        self.call_tool("post", {"_token": wtok, "task": tid,
+                                "kind": "note", "body": "开工"})
+        self.assertEqual(self.row(tid).state, "running")
+
+    def test_sid_argument_binds_dispatcher(self):  # Req: F4（R25-A v3 面）
+        r = self.call_tool("task_create", {"_token": self.root,
+                                           "_sid": "ses-mcp",
+                                           "goal": "g",
+                                           "project_dir": "/repo"})
+        self.assertIn("result", r)
+        tid = self.result_of(r)["task"]
+        self.assertEqual(self.row(tid).dispatcher_sid, "ses-mcp")
 
 
 if __name__ == "__main__":

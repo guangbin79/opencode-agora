@@ -205,6 +205,7 @@ class DeliveryGitx(VerifyGitx):
     def diff_paths(self, repo_dir, a, b) -> list[str]: ...  # ag-9a680b 碰撞面
     def apply_ignore_roster(self, repo_dir, patterns): ...
     def env_on_disk(self, env_dir) -> bool: ...
+    def publication(self, repo_dir, branch=None) -> dict: ...  # F110/F171
 
 
 class GateDeliveryService(GateVerifyService):
@@ -809,6 +810,16 @@ class GateDeliveryService(GateVerifyService):
         ，v2 同款）＋delivery.delivered_at 落账。Req: F207 (F63) 门尾结算后
         终态邮件双呼（60s 窗吞门尾邻对）。"""
         now, msgs = self._now(), []
+        ahead = None  # Req: F110/F171 出版对账（v2 _land 同位；UoW 外算——§4 禁子进程）
+        probe = self._store.get_task(tid)
+        if probe is not None:
+            try:
+                pub = self._gitx.publication(probe.project_dir,
+                                             probe.target_branch)
+                if isinstance(pub, dict) and type(pub.get("ahead")) is int:
+                    ahead = pub["ahead"]  # bool 非 int（B/C 册 R1 同口径）
+            except Exception:
+                pass  # 投影不可得降级省略键（F54 口径）——交付不因观测面败
         with self._store.uow():
             fresh = self._store.get_task(tid)
             nd = dataclasses.replace(
@@ -818,6 +829,8 @@ class GateDeliveryService(GateVerifyService):
                 delivered_at_ms=now)
             if base is not None:
                 nd = dataclasses.replace(nd, base=base)
+            if ahead is not None:
+                nd = dataclasses.replace(nd, origin_ahead=ahead)
             task = task_transition(fresh, "merged", now_ms=now)
             task = reset_fail_streak(task, now_ms=now)
             task = task_transition(task, "closed", now_ms=now + 1)

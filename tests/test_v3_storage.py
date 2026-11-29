@@ -258,7 +258,8 @@ class TestRepositories(_HomeTest):  # 断言4
                                      timeout_s=300, timeout_source="task"),
             delivery=domain.DeliveryState(mode="managed", status="pending",
                                           target_branch="b", attempt=1,
-                                          local_status="ok"),
+                                          local_status="ok",
+                                          origin_ahead=0),  # Req: F110/F171
             probe=domain.BaseProbe(result="green", cmd="p", base="b",
                                    ran_at_ms=3),
             gate=domain.GateState(
@@ -510,7 +511,7 @@ class TestSchemaVersionGuard(unittest.TestCase):  # 断言9
         home = harness.TempAgoraHome()
         self.addCleanup(home.cleanup)
         conn = sqlite3.connect(home.state / "agora.db")
-        conn.execute("PRAGMA user_version=9")
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
         conn.close()
         with self.assertRaises(SchemaVersionError):
             Storage(home.state / "agora.db")

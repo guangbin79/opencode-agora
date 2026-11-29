@@ -10,8 +10,12 @@
 
 断言映射（任务页 ag-972029；差异分类含 dispatcher 2026-11-21 逐类裁定）：1 同
 序列驱动——S1 managed 全链/S2 out_of_band/S3 external（含 crash-B 重启）/S4
-cancel×gate_tail/S5 task_wait 依赖解除/S6 worker 死亡→reinject→lineage 补拉/
-S7 crash-A（done/verify 间 SIGKILL 子进程栈重启）；2 外部可见对比＝逐操作
+cancel×gate_tail（含 P1b 门内 phase_* 逐键归档）/S5 task_wait 依赖解除/S6
+worker 死亡→reinject→lineage 补拉/S7 crash-A（done/verify 间 SIGKILL 子进程
+栈重启）；S8-S13＝Req: F213 新能力差分场景（交付物2——僵死自动重派/
+门车道并行/cancel busy 闸＋通知/usage 投影（git 后端 sub-Diff）/邮件三件
+（email.json opt-in sub-Diff）/审批全链（v3-only 新能力端点族 intended），
+清单锚见 NEW_CAPABILITY_SCENARIOS 注释）；2 外部可见对比＝逐操作
 （status/json/messages/events/injects）；3 差异分类（裁定版）——intended＝
 §11 五项（typed/毫秒、at-least-once、格式化、last_seen、迁移游标）＋A Outbox
 消息化（credential 指针持久消息＋message_posted 审计行＋消息 id 漂移——§5
@@ -63,6 +67,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from agorad.access.gitx import Gitx  # noqa: E402
 from agorad.access.oc import Oc  # noqa: E402
+from agorad.domain import epoch_ms  # noqa: E402
 from agorad.main import assemble, instance_identity  # noqa: E402
 from agorad.transport.httpd import make_server  # noqa: E402
 from agorad import compose, serverv3  # noqa: E402
@@ -97,11 +102,32 @@ TRANSITION_EVENTS = frozenset({
 _GATE_RES_EVENTS = ("gate_resource_acquire", "gate_resource_wait",
                     "gate_resource_release")
 _V3_ONLY_EVENT_KEYS = frozenset({"kind", "message_id", "to"})  # A 类细节键
+
+# Req: F213 基线清账——env 回收审计归属词汇差（v3 模块重构重命名族，语义
+# 等价同一回收点：v2 gate 两出口（finish_local_delivered/out_of_band）收敛
+# 为 v3 gateverify.revoke 单点；v2 task.deliver_ack_delivered → v3 tasksvc.
+# deliver_ack）。清单外新 site 对仍严格红（防真语义漂移混入）
+_SITE_VOCAB = frozenset({
+    ("gate:finish_local_delivered", "gateverify:revoke"),
+    ("gate:out_of_band", "gateverify:revoke"),
+    ("task:deliver_ack_delivered", "tasksvc:deliver_ack"),
+    ("task:cancel_one", "tasksvc:settle_cancel"),  # F213 s10 cancel 回收点
+})
+# Req: F213 新能力端点（审批 T16/F210，v2 无面）：v3 200 vs v2 404＝预期
+# 缺面；其余形态（v3 非 200/v2 非 404）恒严格。v3 面＝/v3/<name>（legacy
+# 根路由无审批名——v2/v3 同打 v3 路径，v2 侧 404）
+_APPROVAL_PATHS = frozenset({"/v3/approval_request", "/v3/approval_reply"})
 _HEX40 = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 _HEX32 = re.compile(r"(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])")  # 32/64 位牌值
 _TS_PATH = re.compile(r"\d{8}T\d{6}")  # gate-artifacts 目录名时钟（侧各自钟）
 _RESERVED_SID = re.compile(r"[a-z]+")  # 纯字母 sid（main/root）＝通用词，禁全串替换
 _RAW_SID_HEX = re.compile(r"[0-9a-f]{8,20}")  # 未登记会话形 hex（stub sid 12 位）
+_AGE_NOTE = re.compile(r"last_seen_age_s=\d+")  # F213 s8 梯子 note 数值抖动
+_COVER_SLACK = 1.0  # F213 通知覆盖窗写序容差（秒）：v2 先消息后事件 vs
+# v3 同 UoW 同 ts——同一逻辑通知横跨窗界两侧，对称放差双侧同窗化
+# F213：gate-artifacts 路径尾序号＝侧内相位执行计数（v3 车道两跳/相位重试
+# 与 v2 计数天然错位）——蒙版防假红；相位事件行另有逐键比对在案
+_ARTIFACT_SEQ = re.compile(r"(gate-artifacts/\S+)-\d{4}\b")
 _BOOT_PAT = ENVELOPE["patterns"]["boot_msg"]
 _CRED_PAT = ENVELOPE["patterns"]["cred_pointer"]
 
@@ -167,6 +193,53 @@ def latch_release(vd, start=1, upto=8):
         (vd / f"go{n}").write_text("go", encoding="utf-8")
 
 
+class _FakeTime:
+    """v2 模块级 time 面替身：time() 取扭曲钟，其余属性透传真 time。"""
+
+    def __init__(self, base):
+        self.now = base
+
+    def time(self):
+        return self.now
+
+    def __getattr__(self, name):  # strftime 等偶用属性不炸
+        return getattr(time, name)
+
+
+class TimeWarp:
+    """Req: F213 s8 僵死梯子（F205/F160）驱动专用：双侧健康钟同源前移。
+
+    v2 侧 patch agorad.core.health.time（判僵/退避全走该面）；v3 侧换
+    stack.health._clock——两栈其余服务钟保持真实（消息/账本写面 ts 一致，
+    差分面不漂）。代价：s8 任务迁移窗 ts 为扭曲钟——通知覆盖矩阵跳过
+    （Diff.warped），消息族逐条语义比较不受影响。"""
+
+    def __init__(self, diff):
+        self.diff = diff
+        self.fake = _FakeTime(time.time())
+        self._saved = {}
+
+    def __enter__(self):
+        import agorad.core.health as h
+        # 评审环 B 册 LOW①：两段 save 先行、两段 set 靠后——set 段异常
+        # （结构性不可能但防御）不泄漏已生效 patch
+        self._saved["mod_time"] = h.time
+        v3 = self.diff.sides["v3"]
+        self._saved["clock"] = v3.stack.health._clock
+        h.time = self.fake
+        v3.stack.health._clock = lambda: epoch_ms(self.fake.now)
+        return self
+
+    def __exit__(self, *exc):
+        import agorad.core.health as h
+        h.time = self._saved["mod_time"]
+        self.diff.sides["v3"].stack.health._clock = self._saved["clock"]
+        return False
+
+    def advance(self, seconds):
+        self.fake.now += seconds
+
+
 # ---- 归一化与差分分类 ----
 
 # sid 语义键：只有这些字段的值做精确 sid 归一（"main" 同时是 v2 root sid
@@ -217,6 +290,7 @@ class Normalizer:
         if self.root and self.root in s:
             s = s.replace(self.root, "<SANDBOX>")
         s = _TS_PATH.sub("<TSPATH>", s)  # artifact 目录名内嵌时钟（YYYYMMDDTHHMMSS）
+        s = _ARTIFACT_SEQ.sub(r"\1-<SEQ>", s)  # F213 artifact 尾序号蒙版
         for k, alias in self.sid.items():
             if _RESERVED_SID.match(k):  # B 册 R1：main/root 等保留字只替换
                 # 信封语境（"from <sid>"）——防分支名 "main" 等通用词被吞
@@ -231,6 +305,10 @@ class Normalizer:
             return {k: self.walk(v, k) for k, v in sorted(obj.items())}
         if isinstance(obj, list):
             return [self.walk(v, key) for v in obj]
+        if key == "harness" and obj in (None, "opencode"):
+            # Req: F213 基线清账：缺省宿主存储约定差（v2 行存 None＝缺省、
+            # v3 域显式 "opencode"——HarnessRouter 路由语义等价）→ 同蒙版值
+            return "<DEFAULT-HARNESS>"
         if isinstance(obj, str):
             if key in _SID_KEYS:  # sid 语义键：精确命中→别名；
                 if obj in self.sid:  # 未登记会话形 hex→<SID>（value 同口径）
@@ -392,6 +470,10 @@ def event_rows_diffs(ra, rb, where):
         if not la:
             if ev == "message_posted":
                 cls = "Outbox消息化(A)"
+            elif ev.startswith("approval_"):
+                # Req: F213 新能力审计行（审批 T16/F210——v2 无面）：审批域
+                # 事件族恒 v3 单侧，属新能力新增面（与 C 族新增行同裁定）
+                cls = "新能力审计行(审批)"
             elif all(r.get("actor") in ("gate", "agorad") for r in lb):
                 # v3 新增门/迁移审计行（gate_enter/verify_green/closed 等）
                 # ——与裁定「message_posted 新增行」同族（C），已在报告注明
@@ -402,7 +484,10 @@ def event_rows_diffs(ra, rb, where):
             continue
         if not lb:
             if ev in _GATE_RES_EVENTS:
-                cls = "gate_lane_audit_missing"
+                # F206 A-F3 裁定：v3 车道两跳使 gate_resource_* 相对 done 响应
+                # 晚一拍（lane 线程异步入场，后续快照配对在场；F206 已平移
+                # 车道审计面）——单行观测时序差非语义缺行
+                cls = "门资源观测时序差(C)"
             elif ev == "reinjected":
                 cls = "worker_reinject_missing"
             elif all(r.get("actor") in ("gate", "agorad") for r in la):
@@ -433,6 +518,12 @@ def event_rows_diffs(ra, rb, where):
                     out.append(("worker_reinject_missing",
                                 f"{where}[{key}].{k}", da.get(k, "<缺席>"),
                                 db_.get(k, "<缺席>")))
+                elif (k == "site"
+                        and (da.get(k), db_.get(k)) in _SITE_VOCAB):
+                    # Req: F213 基线清账：审计归属词汇差（v3 模块重命名，同一
+                    # 逻辑回收点）——与「门/迁移审计行新增(C)」同族裁定
+                    out.append(("审计归属词汇差(C)", f"{where}[{key}].{k}",
+                                da.get(k, "<缺席>"), db_.get(k, "<缺席>")))
                 elif x.get("actor") == "gate":
                     out.append(("gate_lane_audit_missing",
                                 f"{where}[{key}].{k}", da.get(k, "<缺席>"),
@@ -564,14 +655,21 @@ def inject_diffs(ta, tb, where):
 class Side:
     """v2 或 v3 单侧：独立 sandbox（home/repos/latch）＋StubOpencode＋HTTP。"""
 
-    def __init__(self, root, kind):
+    def __init__(self, root, kind, email=False, backend="sqlite"):
         self.kind = kind
+        self.backend = backend  # Req: F213 s11 usage 面：git 后端专属裁定
         self.root = root / kind  # 双 sandbox 互斥路径（断言9）
         self.home = self.root / "home"
         self.home.mkdir(parents=True)
         for sub in ("state", "state/messages", "wiki", ".agora",
                     "credentials"):  # 骨架（v3 Storage 开库即需 state/）
             (self.home / sub).mkdir(parents=True, exist_ok=True)
+        if email:  # Req: F213 s12 邮件三件（F207/F63）：opt-in 文件面须先于
+            # 栈构造（v3 compose 装配读 email.json；v2 外呼时读——双侧同生效）
+            (self.home / ".agora" / "email.json").write_text(
+                json.dumps({"to": "e2e@local",
+                            "command": f"tee -a {self.root / 'mailsink.txt'}"
+                            }), encoding="utf-8")
         self.repos = self.root / "repos"
         self.norm = Normalizer(home=str(self.home), root=str(self.root))
         for s in ("main", "root"):  # 两侧保留词都注册（在程 v2 用 main、
@@ -592,7 +690,13 @@ class Side:
 
     def start_stack(self):
         if self.kind == "v2":
-            self.app = assemble(self.home, oc_url=self.stub.base_url)
+            # Req: F213 s9 车道并行：in-process v2 assemble 不读 env 旋钮
+            # （main() 才读）——显式透传同值（SideSubproc v2 经 main() 自读，
+            # 与 v3 compose 同源 env，三路一致）
+            self.app = assemble(
+                self.home, oc_url=self.stub.base_url,
+                gate_max_concurrent=int(
+                    os.environ.get("AGORA_GATE_MAX_CONCURRENT", "1")))
             if self.token is None:
                 self.token = self.app.auth.issue("main", "root")
             self.app.recover.startup()  # main() 同序启动面（首启＝无待恢复）
@@ -608,7 +712,8 @@ class Side:
         else:
             self.stack = compose.V3Stack(
                 self.home, oc=Oc(self.stub.base_url),
-                gitx=Gitx(instance_id=instance_identity(self.home)))
+                gitx=Gitx(instance_id=instance_identity(self.home)),
+                backend=self.backend)
             self.stack.start()
             if self.token is None:
                 self.token = (self.stack.root_token
@@ -722,6 +827,14 @@ class Side:
                 for k, v in e.items():
                     if k in ("ts", "actor", "event", "task"):
                         continue
+                    if k == "note":
+                        # Req: F213 s8 梯子 note 携双侧真实时钟差数值
+                        # （last_seen_age_s 秒——任务创建时点双侧天然毫秒
+                        # 级错位）——蒙版防假红；语义面（事件名/actor/
+                        # fail_streak 计数）仍逐字比对
+                        row[k] = self.norm._text(
+                            _AGE_NOTE.sub("last_seen_age_s=<N>", str(v)))
+                        continue
                     row[k] = ("<T>" if k in TIME_KEYS
                               else self.norm.value(v) if k in _SID_KEYS
                               else self.norm._text(str(v)))
@@ -766,11 +879,16 @@ class Side:
             if row.get("state") == "done" or row.get("in_gate"):
                 unsettled.add(alias)  # Req: F144 窗未闭合任务（见 docstring）
             for j, e in enumerate(evs):
-                lo = e["ts"]
-                hi = evs[j + 1]["ts"] if j + 1 < len(evs) else float("inf")
+                # Req: F213 写序容差（±1s）：v2 取消链先消息后事件、v3 迁移
+                # ＋通知同 UoW 同毫秒——同一逻辑通知会落在窗界的两侧（v2 在
+                # lo 之下 ε、v3 恰在 lo）。窗界各放 ±_COVER_SLACK 使双侧同窗
+                # 化（相邻窗重叠＝容差面）；真缺失（era 全程无通知）仍红。
+                lo = e["ts"] - _COVER_SLACK
+                hi = (evs[j + 1]["ts"] if j + 1 < len(evs)
+                      else float("inf")) + _COVER_SLACK
                 for ch, sid in (("disp", disp), ("worker", worker)):
                     out[(alias, e["event"], ch)] = any(
-                        lo <= ts < hi for ts, to in raw_ts if to == sid)
+                        lo <= ts <= hi for ts, to in raw_ts if to == sid)
         return out, unsettled
 
     def _notify_ts(self):
@@ -906,10 +1024,13 @@ class SideSubproc(Side):
 class Diff:
     """双侧同序列执行＋逐操作对比分类（报告与退出码唯一权威）。"""
 
-    def __init__(self, root, side_cls=Side, known=frozenset()):
+    def __init__(self, root, side_cls=Side, known=frozenset(), email=False,
+                 backend="sqlite"):
         self.root = root
         self.known = frozenset(known)  # --known-defects 旗列（容忍的缺陷键）
-        self.sides = {k: side_cls(root, k) for k in ("v2", "v3")}
+        self.sides = {k: side_cls(root, k, email=email, backend=backend)
+                      for k in ("v2", "v3")}
+        self.warped = set()  # Req: F213 s8 时钟扭曲任务（通知覆盖矩阵跳过面）
         self.report = {"meta": {"generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
                                 "root": str(root),
                                 "known_defects_flag": sorted(self.known),
@@ -943,7 +1064,8 @@ class Diff:
 
     def op(self, label, path, body, tok=None, sid_header=None):
         """双侧同调用：记录 status/归一化 json/时延＋可见面对比（断言2）。"""
-        rec = {"label": label, "raw": {}, "norm": {}, "ms": {}, "tok": tok}
+        rec = {"label": label, "path": path, "raw": {}, "norm": {}, "ms": {},
+               "tok": tok}
         for kind, side in self.sides.items():
             resolved = {k: self._resolve(side, v) for k, v in body.items()}
             st, payload, ms = side.http(path, resolved,
@@ -960,6 +1082,12 @@ class Diff:
         a, b = rec["norm"]["v2"], rec["norm"]["v3"]
         diffs = []
         if a["status"] != b["status"]:
+            # Req: F213 新能力端点（审批 T16/F210——v2 无面）：v3 200/v2 404
+            # ＝预期缺面（端点族整对入账，体不比）；其余形态恒严格
+            if rec.get("path") in _APPROVAL_PATHS \
+                    and a["status"] == 404 and b["status"] == 200:
+                return [("新能力端点(v3-only)", "$.status+body",
+                         a["status"], b["status"])]
             # §11 扩册（dispatcher 2026-11-21 裁定①）：worker 牌终态生命周期
             # ——终态撤牌侧 401「无牌或牌无效」vs v2 滞留簿记 200，整族 intended
             # （牌随任务生死 §4/F43；v2 松面＝被废除遗留）。仅 worker 牌调用面。
@@ -1070,7 +1198,9 @@ class Diff:
         diffs = mdiffs + ediffs + idiffs
         ma, unsettled_a = self.sides["v2"].coverage_matrix()
         mb, unsettled_b = self.sides["v3"].coverage_matrix()
-        skip = unsettled_a | unsettled_b  # 任一侧窗未闭合即不比（F144）
+        # Req: F213 s8 时钟扭曲任务（TimeWarp）：迁移窗 ts 为扭曲钟而消息
+        # ts 为真实钟——窗比较不可比（消息族逐条语义比较仍在案），跳过
+        skip = unsettled_a | unsettled_b | self.warped
         for key in sorted(set(ma) | set(mb), key=str):
             if key[0] in skip:
                 continue
@@ -1245,6 +1375,15 @@ class Diff:
                     f"state={row and row.get('state')} "
                     f"delivery={row and row.get('delivery')}")
 
+    def wait_settled(self, alias, what, timeout=120):
+        """Req: F213 终态＋门尾沉淀等待：closed 的 UoW 提交先于门尾收口
+        （revoke/env 回收/lane 释放/in_gate 清零在后）——board 快照须等
+        gate_resource_release（尾链最后一拍）防 mid-flight 投影竞态
+        （负载下门尾变慢实测暴露：in_gate/gate_env/waited/released_at/
+        env_active 五键假红）。"""
+        self.wait(alias, lambda r: r["state"] == "closed", what, timeout)
+        self.wait_event(alias, "gate_resource_release", timeout=timeout)
+
     def wait_latch(self, name, n, timeout=30):
         for kind, side in self.sides.items():
             vd = side.root / "latch" / name
@@ -1255,6 +1394,55 @@ class Diff:
                 time.sleep(0.05)
             else:
                 raise AssertionError(f"[{kind}] 门闩 {name} 第 {n} 次未运行")
+
+    def wait_event(self, alias, event, timeout=30):
+        """双侧轮询至任务事件在案（s9 车道入场序钉 deterministic slot 面）。"""
+        for kind, side in self.sides.items():
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                evs = [e.get("event")
+                       for e in side.detail(alias).get("events", [])]
+                if event in evs:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError(
+                    f"[{kind}] {alias} 等待事件 {event} 超时")
+
+    def p1b_gate_phase_audit(self, label):
+        """Req: F213 交付物6（§3.2 条5 P1b 门阶段审计差分核对）：门内窗
+        phase_* 事件 v2/v3 逐键比对归档（报告独立段；差分记账不豁免——
+        unintended 照常 fail）。调用于停闩门内窗（s4）＝门内僵活性基线面。"""
+        rows = {k: [e for e in s.events()
+                    if str(e.get("event", "")).startswith("phase_")]
+                for k, s in self.sides.items()}
+        diffs = event_rows_diffs(rows["v2"], rows["v3"], f"{label}.p1b")
+        self.report.setdefault("p1b_gate_phase_audit", []).append(
+            {"label": label, "v2": rows["v2"], "v3": rows["v3"],
+             "diffs": diffs})
+        for cls, where, x, y in diffs:
+            entry = {"op": label, "where": where, "v2": x, "v3": y,
+                     "class": cls}
+            if cls == "unintended" or (cls in KNOWN_DEFECT_CLASSES
+                                       and cls not in self.known):
+                self.report["unintended"].append(entry)
+            elif cls in KNOWN_DEFECT_CLASSES:
+                self.report["known_defects"].append(entry)
+            else:
+                self.report["intended"].append(entry)
+
+    def mail_sinks(self, label):
+        """Req: F213 s12 邮件三件（F207/F63/F171）：email.json 外呼 sink
+        语义比对（归一化后多重集——正文人话化 v2/v3 同口径为差分面）。"""
+        rec, diffs = {}, []
+        for kind, side in self.sides.items():
+            sink = side.root / "mailsink.txt"
+            rec[kind] = ([side.norm._text(l) for l in
+                          sink.read_text(encoding="utf-8").splitlines()]
+                         if sink.exists() else [])
+        for cls, w, x, y in seq_diffs(rec["v2"], rec["v3"]):
+            diffs.append((cls, f"{label}.mailsink.{w}", x, y))
+        self._record(label, {"v2": rec["v2"], "v3": rec["v3"]}, diffs)
 
     def release_latch(self, name, start=1, upto=8):
         for side in self.sides.values():
@@ -1407,7 +1595,7 @@ def s1_managed(d):
     d.worker_open(t)
     sha = d.worker_commit(t, {"s1.txt": "s1 work"}, "S1 work")
     d.done(t, sha)
-    d.wait(t, lambda r: r["state"] == "closed", "closed")
+    d.wait_settled(t, "closed")
     d.op("board 明细", "/board", {"task": f"${t}"})
     d.op("dispatcher check_mail", "/check_mail", {})
     d.op(f"worker check_mail {t}", "/check_mail", {}, tok=t)
@@ -1420,7 +1608,7 @@ def s2_out_of_band(d):
     d.dispatch(t)
     d.worker_open(t)
     d.done(t, "交付物引用: docs/x.md（review-only）")
-    d.wait(t, lambda r: r["state"] == "closed", "closed")
+    d.wait_settled(t, "closed")
     d.op("board 明细", "/board", {"task": f"${t}"})
     d.physical("s2 物面", [t])
 
@@ -1441,7 +1629,7 @@ def s3_external_crash_b(d):
     d.restart()  # crash-B：merge 后（handoff 落账）closed 前重启
     d.op("task_deliver", "/task_deliver",
          {"task": f"${t}", "outcome": "delivered", "commit": f"$C:{t}"})
-    d.wait(t, lambda r: r["state"] == "closed", "closed")
+    d.wait_settled(t, "closed")
     d.op("board 明细", "/board", {"task": f"${t}"})
     d.op("dispatcher check_mail", "/check_mail", {})
     d.physical("s3 收口物面", [t])
@@ -1455,11 +1643,13 @@ def s4_cancel_gate_tail(d):
     sha = d.worker_commit(t, {"s4.txt": "s4 work"}, "S4 work")
     d.done(t, sha)
     d.wait_latch("l4", 1)  # 门体停在 env verify＝pending_cancel 排队窗
+    d.p1b_gate_phase_audit("s4 门内窗")  # Req: F213 交付物6（P1b 逐键归档）
     d.op("task_cancel(门内)", "/task_cancel", {"task": f"${t}", "force": True})
     d.release_latch("l4")  # 放行：门尾结算（v2 语义＝merged 历史不逆转，
     # pending 取消在门尾被吸收——终态若双侧异形由差分面揭示）
     d.wait(t, lambda r: r["state"] in ("closed", "cancelled", "blocked"),
            "门尾结算")
+    d.wait_event(t, "gate_resource_release")  # F213 沉淀等待（门尾收口）
     d.op("board 明细", "/board", {"task": f"${t}"})
     d.physical("s4 物面", [t])
 
@@ -1475,7 +1665,7 @@ def s5_task_wait(d):
     d.op("task_wait(B→A)", "/task_wait", {"task": f"${b}", "wait_on": f"${a}"})
     sha = d.worker_commit(a, {"s5a.txt": "a"}, "S5 A")
     d.done(a, sha)
-    d.wait(a, lambda r: r["state"] == "closed", "A closed")
+    d.wait_settled(a, "A closed")
     d.tick()  # 依赖解除：health tick 清 waiting＋通知双方（服务级面）
     d.op("board 明细 B", "/board", {"task": f"${b}"})
     d.op("worker check_mail B", "/check_mail", {}, tok=b)
@@ -1517,7 +1707,7 @@ def s7_crash_a(d):
         d7.physical("s7 崩溃前物面", [t])
         d7.restart()  # SIGKILL＋同 home 重生（旧门闩 go1 永不放行）
         d7.release_latch("l7", start=2)
-        d7.wait(t, lambda r: r["state"] == "closed", "closed")
+        d7.wait_settled(t, "closed")
         d7.op("board 明细", "/board", {"task": f"${t}"})
         d7.op("dispatcher check_mail", "/check_mail", {})
         d7.physical("s7 收口物面", [t])
@@ -1533,8 +1723,202 @@ def s7_crash_a(d):
         d.report["perf"]["s7sub"] = d7.report["perf"]
 
 
+def s8_stall_ladder_redispatch(d):
+    """Req: F213 新能力——F205/F160 僵死梯子后半段（清单锚：僵死自动重派）。
+
+    时钟扭曲驱动（TimeWarp）：判僵阈 20min＋退避窗 GAP0 1200s 的真实等待
+    在 e2e 不可行；双侧健康钟同源前移＝同一逻辑时点触发同一梯级。零产出
+    ＝worker stub 会话静默（nudge 注入后无回发）。差分面：escalate/nudge/
+    auto_redispatch 事件族＋消息族＋redispatch 后 task 行（新 worker 绑定）。"""
+    d.repo("r8")
+    t = d.create("s8-stall", "r8")
+    d.dispatch(t)
+    d.worker_open(t)
+    d.tick()
+    d.warped.add(t)
+    with TimeWarp(d) as w:
+        w.advance(21 * 60)  # 越判僵阈 20min：escalate（拍 dispatcher）＋nudge
+        d.tick()
+        d.face("s8 escalate+nudge 后可见面")
+        w.advance(21 * 60)  # 越退避窗 GAP0 1200s：nudge 后零产出
+        d.tick()
+        d.face("s8 auto_redispatch 后可见面")
+    d.envelope(f"s8 {t}")  # redispatch BOOT 双侧对照（新 worker 会话）
+    d.op("board 明细", "/board", {"task": f"${t}"})
+    d.op("dispatcher check_mail", "/check_mail", {})
+    d.physical("s8 物面", [t])
+
+
+def s9_gate_lane_parallel(d):
+    """Req: F213 新能力——F206/F112/F116 门车道并行（清单锚：门车道并行）。
+
+    入闸序钉死（停闩＋wait_event）：ta 先占 r9a 车道 slot0 → tb 跨仓并行
+    slot1 → tc 同仓恒串行（wait 行落账后放行）。差分面＝gate_resource_*
+    审计行逐键（repo/limit/slot——duration/at 时间键已蒙版）。"""
+    d.repo("r9a")
+    d.repo("r9b")
+    for side in d.sides.values():
+        # 区分仓 HEAD：init_repo 同秒同内容提交 sha 相撞会让 sha 别名注册
+        # 歧义（env_base/delivery.base 投影假红）
+        commit_files(side.repos / "r9a", {"seed.txt": "r9a"}, "seed r9a")
+    ta = d.create("s9-lane-a", "r9a", latch="l9")
+    tb = d.create("s9-lane-b", "r9b", latch="l9b")
+    tc = d.create("s9-lane-c", "r9a", latch="l9")  # 同仓＝恒串行
+    for a in (ta, tb, tc):
+        d.dispatch(a)
+        d.worker_open(a)
+    sha = d.worker_commit(ta, {"s9a.txt": "a"}, "S9 A")
+    d.done(ta, sha)
+    d.wait_event(ta, "gate_resource_acquire")  # slot0 钉死（r9a 车道持有中）
+    shb = d.worker_commit(tb, {"s9b.txt": "b"}, "S9 B")
+    d.done(tb, shb)
+    d.wait_event(tb, "gate_resource_acquire")  # 跨仓并行 slot1
+    shc = d.worker_commit(tc, {"s9c.txt": "c"}, "S9 C")
+    d.done(tc, shc)  # 同仓：排队等 r9a 车道（wait 行）
+    # 放行：latch 缺省 1..8 全释——每任务消耗 verify＋integration 两跑
+    # （门体重跑 verify_cmd 作集成检查，probe2 实证），n 次重试亦覆盖
+    d.release_latch("l9")
+    d.release_latch("l9b")
+    for a in (ta, tb, tc):
+        d.wait_settled(a, f"{a} closed")
+    # 板读统一后置（F213）：同仓后继任务合并会移动目标支 tip——
+    # publication.target_ref 读取须在全部沉淀后（防读-合并竞速假红）
+    for a in (ta, tb, tc):
+        d.op(f"board 明细 {a}", "/board", {"task": f"${a}"})
+    d.op("dispatcher check_mail", "/check_mail", {})
+    d.physical("s9 物面", [ta, tb, tc])
+
+
+def s10_cancel_busy_gate(d):
+    """Req: F213 新能力——F212/F28 cancel busy 闸＋cancel 通知（清单锚：
+    cancel busy 闸/cancel 通知）。busy＝stub 会话拨杆（F28 探测面
+    updated>idle）；拒后 force 直透→cancelled＋worker kind=cancel 通知。"""
+    d.repo("r10")
+    t = d.create("s10-busy", "r10")
+    d.dispatch(t)
+    d.worker_open(t)
+    for side in d.sides.values():  # 拨 busy：双侧同点（探测面等价）
+        side.stub.sessions[side.wsid[t]]["busy"] = True
+    d.op("task_cancel(busy 拒)", "/task_cancel", {"task": f"${t}"})
+    d.op("task_cancel(busy force)", "/task_cancel",
+         {"task": f"${t}", "force": True})
+    d.wait(t, lambda r: r["state"] == "cancelled", "cancelled")
+    d.op("worker check_mail（cancel 通知）", "/check_mail", {}, tok=t)
+    d.op("board 明细", "/board", {"task": f"${t}"})
+    d.physical("s10 物面", [t])
+
+
+def s11_usage_projection(d):
+    """Req: F213 新能力——F211/F57 usage 经济投影（清单锚：usage 投影）：
+    done 受理点采集（assistant tokens/cost 求和）→board 明细/full_view
+    usage 键双侧对照（缺席行不投影）。
+    独立 sub-Diff 跑 git 后端：usage 持久化＝git 专属裁定（F211
+    TaskUsageProjection——SQLite 固定列集不携带，Phase 4 随删；主差分
+    v3 侧 sqlite 采集即弃＝已知边界，usage 面以 git 后端为对照权威）。"""
+    d11 = Diff(d.root / "s11sub", known=d.known, backend="git")
+    try:
+        d11.repo("r11")
+        t = d11.create("s11-usage", "r11")
+        d11.dispatch(t)
+        d11.worker_open(t)
+        for side in d11.sides.values():  # stub 消息面预置 assistant 计量行
+            side.stub.sessions[side.wsid[t]]["messages"] = [
+                {"type": "user", "text": "do the work"},
+                {"type": "assistant", "text": "work done",
+                 "tokens": {"input": 100, "output": 50, "reasoning": 10,
+                            "cache": {"read": 5, "write": 2}},
+                 "cost": 0.01}]
+        sha = d11.worker_commit(t, {"s11.txt": "s11 work"}, "S11 work")
+        d11.done(t, sha)
+        d11.wait_settled(t, "closed")
+        d11.op("board 明细", "/board", {"task": f"${t}"})  # detail 行 usage 键
+        d11.op("board 全量", "/board", {})  # full_view usage 投影
+        d11.physical("s11 物面", [t])
+    finally:
+        d11.perf()
+        d.report["ops"].extend(d11.report["ops"])
+        d.report["envelope"].extend(d11.report["envelope"])
+        d.report["intended"].extend(d11.report["intended"])
+        d.report["known_defects"].extend(d11.report["known_defects"])
+        d.report["unintended"].extend(d11.report["unintended"])
+        d.report["perf"]["s11sub"] = d11.report["perf"]
+
+
+def s12_mail_transition(d):
+    """Req: F213 新能力——F207/F63/F171 邮件三件（清单锚：邮件通知）。
+    独立 sub-Diff（email.json 须先于 v3 compose 装配读面——栈构造前 opt-in）：
+    终态必达双呼（merged/closed）＋email_sent 审计＋sink 正文人话化语义比对。"""
+    d12 = Diff(d.root / "s12sub", known=d.known, email=True)
+    try:
+        d12.repo("r12")
+        t = d12.create("s12-mail", "r12")
+        d12.dispatch(t)
+        d12.worker_open(t)
+        sha = d12.worker_commit(t, {"s12.txt": "s12 work"}, "S12 work")
+        d12.done(t, sha)
+        d12.wait_settled(t, "closed")
+        d12.op("board 明细", "/board", {"task": f"${t}"})  # email_sent 事件
+        d12.op("dispatcher check_mail", "/check_mail", {})
+        d12.mail_sinks("s12 邮件 sink")  # 正文人话化 v2/v3 同口径比对
+        d12.physical("s12 物面", [t])
+    finally:
+        d12.perf()
+        d.report["ops"].extend(d12.report["ops"])
+        d.report["envelope"].extend(d12.report["envelope"])
+        d.report["intended"].extend(d12.report["intended"])
+        d.report["known_defects"].extend(d12.report["known_defects"])
+        d.report["unintended"].extend(d12.report["unintended"])
+        d.report["perf"]["s12sub"] = d12.report["perf"]
+
+
+def s13_approval_chain(d):
+    """Req: F213 新能力——F210/T16 approvals 全链（清单锚：审批全链）。
+    v2 无审批面：端点 404（新能力端点 intended）＋审批域事件/消息单侧
+    （新能力审计行/通知 B 族）。v3 面全链：request→WAKE→reply approve→
+    approved 终态（approval 对象状态机经 board 明细事件链断言）。"""
+    d.repo("r13")
+    t = d.create("s13-appr", "r13")
+    d.dispatch(t)
+    d.worker_open(t)
+    rec = d.op("approval_request(v3-only)", "/v3/approval_request",
+               {"business_action": "publish-release", "task": f"${t}",
+                "reason": "需要放行"})
+    d.op("dispatcher check_mail（审批 WAKE）", "/check_mail", {})
+    aid = (rec["raw"]["v3"]["json"] or {}).get("approval") \
+        or (rec["raw"]["v3"]["json"] or {}).get("id")
+    if not aid:  # v3 响应形状失败即炸（场景自身有错不静默吞）
+        raise AssertionError(f"s13 审批 id 未取到: {rec['raw']['v3']}")
+    d.op("approval_reply approve(v3-only)", "/v3/approval_reply",
+         {"approval_id": aid, "decision": "approve", "reason": "同意"})
+    d.op("board 明细", "/board", {"task": f"${t}"})  # 审批事件链（v3 单侧）
+    d.op("dispatcher check_mail（审批回流）", "/check_mail", {})
+    d.physical("s13 物面", [t])
+
+
 SCENARIOS = (s1_managed, s2_out_of_band, s3_external_crash_b, s4_cancel_gate_tail,
-             s5_task_wait, s6_worker_death_lineage, s7_crash_a)
+             s5_task_wait, s6_worker_death_lineage, s7_crash_a,
+             s8_stall_ladder_redispatch, s9_gate_lane_parallel,
+             s10_cancel_busy_gate, s11_usage_projection,
+             s12_mail_transition, s13_approval_chain)
+
+# ---- Req: F213 新能力差分场景清单（交付物2——逐项可指锚，漏场景即拒收；
+# 对照 docs/reqs/test-coverage-v3.md §1.3 八项能力＋Task 3 覆盖清单）----
+#   僵死自动重派 → s8_stall_ladder_redispatch（F205/F160 梯后半：nudge→
+#                   零产出→redispatch_stalled；TimeWarp 时钟扭曲双侧同驱）
+#   门车道并行   → s9_gate_lane_parallel（F206/F112/F116：跨仓并行 slot 两
+#                   位＋同仓恒串行 wait 行——AGORA_GATE_MAX_CONCURRENT=2）
+#   cancel busy 闸 → s10_cancel_busy_gate（F212/F28：busy 拒＋force 直透）
+#   cancel 通知  → s10_cancel_busy_gate（F212：force 收口 worker kind=cancel）
+#   usage 投影   → s11_usage_projection（F211/F57：done 受理点采集落行——
+#                   git 后端 sub-Diff：usage 持久化 git 专属裁定）
+#   邮件通知     → s12_mail_transition（F207/F63/F171：email.json opt-in＋
+#                   终态必达＋人话化 sink 语义比对）
+#   审批全链     → s13_approval_chain（F210/T16：request→WAKE→reply→approved
+#                   ——v2 无面＝新能力端点/审计行 intended 族）
+NEW_CAPABILITY_SCENARIOS = ("s8_stall_ladder_redispatch",
+                            "s9_gate_lane_parallel", "s10_cancel_busy_gate",
+                            "s11_usage_projection", "s12_mail_transition",
+                            "s13_approval_chain")
 
 
 def dispose_all():
@@ -1586,6 +1970,10 @@ def parse_known_defects(argv):
 
 def main():
     known = parse_known_defects(sys.argv[1:])
+    # Req: F213 s9 门车道并行（F206/F112/F116）：双侧同读旋钮（v2 main 与
+    # v3 compose 同源 env）——跨仓并行 slot 面可入差分（缺省 1 全串行，
+    # 并行行为无从比对）；setdefault＝外部显式注入可覆盖（调机面）
+    os.environ.setdefault("AGORA_GATE_MAX_CONCURRENT", "2")
     base = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None
     root = Path(tempfile.mkdtemp(prefix="agora-f143-e2e-", dir=base))
     d = None

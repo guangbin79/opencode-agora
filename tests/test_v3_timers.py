@@ -33,7 +33,7 @@ import urllib.request
 from agorad import compose, contracts, serverv3
 from agorad.domain import Task, Timer, TimerState, timer_transition
 from agorad.messaging import MessagingService
-from agorad.storage import Storage
+from agorad.storage import SCHEMA_VERSION, Storage
 from agorad.tasksvc import TaskService
 from agorad.timersvc import TimerService
 from tests import v3_harness as harness
@@ -869,7 +869,8 @@ class TestIndexesAndSchema(_SvcBase):  # 断言10
         cols = {r[1] for r in reader.execute("PRAGMA table_info(timers)")}
         self.assertTrue({"body", "created_by", "client_key"} <= cols)
         self.assertEqual(
-            reader.execute("PRAGMA user_version").fetchone()[0], 8)
+            reader.execute("PRAGMA user_version").fetchone()[0],
+            SCHEMA_VERSION)
         self.seed_task()
         self.create(after=5, body="正文", key="k")
         tm = self.storage.timers_all()[0]

@@ -93,6 +93,10 @@ class DeliveryState:
     # 驻留龄基线）
     delivered_at_ms: int | None = None
     handoff_at_ms: int | None = None
+    # Req: F110/F171 出版对账投影（v2 gate _land 同款，F213 差分收官补齐）：
+    # managed 落地时本地相对 origin 的 ahead 计数——非 int/不可得＝None 键缺席
+    # （F54 降级口径）
+    origin_ahead: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)

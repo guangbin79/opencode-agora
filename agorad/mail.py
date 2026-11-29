@@ -92,8 +92,8 @@ def human_mail(tid, to, text, task):
         repo = str(task.project_dir or "").rstrip("/").rsplit("/", 1)[-1]
         lines.append(f"· 仓库/分支：{repo} · {branch}（提交 {str(sha)[:7]}）")
     if to == "merged":
-        # v2 gate 交付投影 origin_ahead；v3 DeliveryState 无该字段（getattr
-        # 前瞻零行为）——push 提醒归 F110 unpublished 升级承担（F207 有意差异）
+        # Req: F110/F171（F213 差分收官补齐）：v2 gate 交付投影 origin_ahead
+        # ——v3 _finish_delivered 同位采集、ahead>0 随行 push 提醒（与 v2 同文）
         ahead = getattr(delivery, "origin_ahead", None)
         lines.append(f"· 本地已同步；远端尚未推送（领先 {ahead} 个提交）"
                      "→ 需要你手动 git push"
