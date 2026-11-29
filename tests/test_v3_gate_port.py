@@ -1477,8 +1477,11 @@ class _StackBase(unittest.TestCase):
             commit=self._head(env),
             verify=VerifySpec(cmd=cmd, state="registered",
                               registered_by=DISPATCHER, registered_at_ms=1))
-        with self.stack.storage.uow():
-            self.stack.storage.upsert_task(task)
+        # 写锁内串行（§4）：裸 storage.uow 与门线程的 repo.uow 竞非线程安全
+        # 的 _depth 会假报「UoW 不可嵌套」——_seed 常在前一任务门结算仍在
+        # 途时调用（ag-9410f3 门内 verify 首例实证），一律经 SerialRepo 走
+        with self.stack.repo.uow():
+            self.stack.repo.upsert_task(task)
         return env
 
     def _events(self, tid):
@@ -1542,8 +1545,8 @@ class TestGateWatchdogStack(_StackBase):  # P0-1 崩溃/毒丸/收车集成（v2
             commit=self._head(env),
             verify=VerifySpec(cmd="true", state="registered",
                               registered_by=DISPATCHER, registered_at_ms=1))
-        with self.stack.storage.uow():
-            self.stack.storage.upsert_task(task)
+        with self.stack.repo.uow():  # 活栈写锁内串行（同 _seed——评审环轮3）
+            self.stack.repo.upsert_task(task)
         self.stack.enqueue("ag-nr1")
         self.assertTrue(
             _wait_until(lambda: "gate_enter" in self._events("ag-nr1"),
