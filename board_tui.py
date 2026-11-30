@@ -507,8 +507,11 @@ def load_board(base, token):
 def try_cancel(base, token, task):
     """task_cancel 一次并回状态文本：取消失败≠离线（离线只由轮询上报）。"""
     try:
-        r = _call(base, token, "/task_cancel", {"task": task})
-        return f"cancel {task}: cancelled={r.get('cancelled')}"
+        # force 直透：x→y 确认行已是人为破坏性门，等价 CLI --force
+        r = _call(base, token, "/task_cancel", {"task": task, "force": True})
+        if r.get("cancelled"):
+            return f"cancel {task}: cancelled={r.get('cancelled')}"
+        return f"cancel {task}: 拒 {r.get('reason', '')}（{r.get('hint', '')}）"
     except Exception as e:
         return f"cancel failed: {e}"
 

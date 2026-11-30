@@ -1057,6 +1057,22 @@ class TestTryCancel(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_force_payload_and_receipt_texts(self):  # Req: ag-684ca9
+        with unittest.mock.patch("board_tui._call",
+                                 return_value={"cancelled": 2}) as c:
+            self.assertEqual(try_cancel("b", "t", "t1"),
+                             "cancel t1: cancelled=2")
+            self.assertIs(c.call_args.args[3]["force"], True)  # 探针：base 无此键必红
+        with unittest.mock.patch(
+                "board_tui._call",
+                return_value={"cancelled": 0, "reason": "worker_busy",
+                              "hint": "携 force:true 重试"}):
+            self.assertEqual(
+                try_cancel("b", "t", "t1"),
+                "cancel t1: 拒 worker_busy（携 force:true 重试）")
+        with unittest.mock.patch("board_tui._call", side_effect=OSError("boom")):
+            self.assertIn("cancel failed: ", try_cancel("b", "t", "t1"))
+
 
 class _NudgeStub(http.server.BaseHTTPRequestHandler):
     """task_nudge 契约桩：success/no_worker 形态直透状态栏。"""
