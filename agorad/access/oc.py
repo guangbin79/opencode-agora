@@ -64,10 +64,14 @@ def discover(state_home=None):
 
 
 def _service_json(state_home=None):
-    """发现源单点读（discover/generation 共用，Req: F231 同源纪律）。"""
+    """发现源单点读（discover/generation 共用，Req: F231 同源纪律）。
+    合法非对象 JSON（[]/42）视同损坏——ValueError 让两面同走 fail-open。"""
     root = Path(state_home or os.environ.get("XDG_STATE_HOME")
                 or Path.home() / ".local/state")
-    return json.loads((root / "opencode" / "service.json").read_text())
+    sj = json.loads((root / "opencode" / "service.json").read_text())
+    if not isinstance(sj, dict):
+        raise ValueError("service.json 非对象 JSON")
+    return sj
 
 
 def generation(state_home=None):
@@ -237,7 +241,15 @@ class Oc:
         return {"ok": True, "oc_version": info.get("version")}
 
     def generation(self) -> str | None:
-        """Req: F231 — oc 服务世代（发现面同源读；判死探针比对原料）。"""
+        """Req: F231 — oc 服务世代（判死探针比对原料）。误杀闸：发现面
+        URL 须等于本实例绑定点（显式 URL 部署/本地无关 serve 的
+        service.json 不是本实例世代源——其重启不得误判活会话）——失配
+        或发现面缺席＝None 免判 fail-open。"""
+        url, _ = discover()
+        with self._lock:
+            bound = self._url
+        if not url or url.rstrip("/") != bound.rstrip("/"):
+            return None
         return generation()
 
     def models(self) -> list[str]:

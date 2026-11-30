@@ -424,6 +424,26 @@ class TestOcGeneration(unittest.TestCase):
         self.assertIsNone(ocmod.generation(state_home=self.state))
         self._write({"url": "http://x", "password": "pw"})  # 无身份键
         self.assertIsNone(ocmod.generation(state_home=self.state))
+        # 合法非对象 JSON（[] / 42）＝损坏面同 None（fail-open 承诺）
+        for bad in ("[]", "42", '"x"'):
+            (self.state / "opencode" / "service.json").write_text(
+                bad, encoding="utf-8")
+            self.assertIsNone(ocmod.generation(state_home=self.state), bad)
+
+    def test_oc_generation_binds_to_discovered_url(self):
+        """Req: F231 误杀闸：显式 URL 部署（实例绑定点≠发现面 URL）＝发现面
+        非本实例世代源——免判 None；无关本地 serve 重启不得误判远端活会话。"""
+        self._write({"id": "uuid-1", "pid": 42, "url": "http://127.0.0.1:1",
+                     "password": "pw"})
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state)}):
+            self.assertEqual(ocmod.Oc("http://127.0.0.1:1", "pw").generation(),
+                             "uuid-1/42")  # 绑定＝发现面：可比对
+            self.assertIsNone(ocmod.Oc("http://127.0.0.1:2", "pw").generation())
+            # 发现面缺席（纯显式 URL 部署）＝免判
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME":
+                                              str(self.tmp / "empty")}):
+                self.assertIsNone(
+                    ocmod.Oc("http://127.0.0.1:2", "pw").generation())
 
     def test_oc_instance_generation_reads_env_discovery(self):
         self._write({"id": "uuid-1", "pid": 42, "url": "http://x",

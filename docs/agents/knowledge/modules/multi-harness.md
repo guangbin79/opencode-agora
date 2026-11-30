@@ -1,6 +1,6 @@
 # Multi-harness（opencode/dsh/pi 三 harness worker）
 
-> Last updated: 2026-11-29
+> Last updated: 2026-11-30
 > 全弧知识 ingest（Req: F195，ag-c224b0）：F176-F191 十单全 merged（2026-11-27~29）。素材真源＝本仓 ./docs/reqs/entries/ 条目＋plaza wiki（下文 `plaza:wiki/…`＝/home/guangbin/.opencode-agora-plaza/wiki/…：probe 两页、orch 两页、reported.md、十张任务页）。「」内文字为素材逐字引用（共 19 处）。
 
 ## Overview
@@ -11,6 +11,14 @@
 - 同目录暂无其他模块页可互链；residue 语义跨仓详见 ~/.dotfiles/docs/agents/knowledge/modules/review-loop.md
 
 ## Decisions
+
+### 判死探针 harness 路由＋oc 世代误杀闸（2026-11-30）
+
+- **Id:** multi-harness/death-probe-routing
+- **Source:** ./docs/reqs/entries/F231.md
+- **Chosen:** 宿主级判死（确认死）按行 harness 路由——HarnessRouter.confirmed_dead（create 同款按行 harness 分流，非 sid 注册表）：oc＝世代比对（Task.worker_gen 在 dispatch/reinject 记账，**create 后读**：读先于 create 会把「读后重启」误记旧世代＝下轮误杀活会话，错杀方向反向取漏判回落慢梯子）；dsh/pi＝容器状态探针（确定性容器名 `<prefix>-<sha256(realpath(env))[:16]>`——spawn `--name`/docker inspect 探针/rm -f 收割共一判据，跨 agorad 重启稳定）；tick 快道＝宿主证据判死直落死会话处理（reinject），懒加载会话记录不算活；dispatch 旁路＝running+确认死放行重派（open_children/busy 闸语义零变化）
+- **坑位：** ①oc 服务重启后 session() 照回会话记录（新进程懒加载）——「记录在＝活」是假象，判活面必须有宿主级证据通道；②oc 世代读取必须与实例绑定点交叉核验（发现面 URL≠实例 URL → None 免判）——无关本地 `opencode serve` 重启会把显式 URL 部署的远端活会话全数误判死（ocr 评审轮 1 拦截的 medium 误杀路径）；③合法非对象 JSON（`[]`/`42`）穿透 `(OSError, ValueError)` 守卫——损坏面判别要含 isinstance
+- **When to reuse:** 任何「宿主服务重启杀死全部子会话」的判活面设计；任何从本地发现文件取宿主世代/身份的读取面
 
 ### 三段式落地法：探针→shim→服务侧（2026-11-29）
 
