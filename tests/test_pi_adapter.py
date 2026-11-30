@@ -217,7 +217,11 @@ class TestPiAdapter(unittest.TestCase):
         -w 会话根＋pi 内层参数；GLM key 只进进程 env。"""
         self.pi.create(str(self.env_dir), "boot")
         argv = self._proc().argv
-        self.assertEqual(argv[:5], ["docker", "run", "-i", "--rm", "--init"])
+        # Req: F231 --name 确定性容器名（判死探针/收割共一判据）插在 --rm 后
+        self.assertEqual(argv[:4], ["docker", "run", "-i", "--rm"])
+        self.assertEqual(argv[4], "--name")
+        self.assertTrue(argv[5].startswith("agora-pi-"))
+        self.assertEqual(argv[6], "--init")
         self.assertIn("--network=host", argv)
         self.assertEqual(argv[argv.index("-w") + 1], "/work/task-env")
         i = argv.index("pi")

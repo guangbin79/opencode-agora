@@ -58,13 +58,14 @@ import subprocess
 import threading
 import time
 
-from agorad.access.dsh import _gitdir_mount  # Req: F187 同源复用（禁拷贝）
+from agorad.access.dsh import _gitdir_mount, container_name  # Req: F187/F231 同源复用（禁拷贝）
 
 _DEFAULT_IMAGE = "opencode-agora/f189-pi-worker:1"  # pi-shim/Dockerfile（F189）
 _DEFAULT_MODEL = "glm-gptload/glm-5.3"
 _READY_TIMEOUT = 90.0    # 起活：容器拉起＋pi RPC 服务就绪（get_state 轮询）
 _REQ_TIMEOUT = 30.0      # 请求应答（prompt 回执即时返回）
 _STDERR_TAIL = 60        # 容器诊断尾舱行数（失败报因用）
+_PROBE_TIMEOUT = 15.0    # Req: F231 容器探针/收割（docker inspect/rm）
 
 # pi-home agent-dir 四件预置（mk 形态——F189 verify.sh mk_pi_home 同款；
 # models.json 仅 ${GLM_API_KEY} 插值占位，密钥零落盘）
@@ -295,6 +296,30 @@ class Pi:
     def probe(self) -> dict:
         return {"ok": True, "pi_image": self.image}
 
+    def container_dead(self, env_dir) -> bool:
+        """Req: F231 判死探针（容器状态，dsh 同款）：docker inspect 确定性
+        名——在册且非 running＝确认死；无名容器/inspect 失败＝False 免判。"""
+        name = container_name(env_dir, "agora-pi")
+        try:
+            out = subprocess.run(
+                [self._docker_bin(), "inspect", "--format",
+                 "{{.State.Status}}", name],
+                capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return out.returncode == 0 and out.stdout.strip() != "running"
+
+    def terminate_env(self, env_dir) -> bool:
+        """Req: F231/F223 容器收割面：docker rm -f 确定性名（幂等 no-op）。"""
+        name = container_name(env_dir, "agora-pi")
+        try:
+            out = subprocess.run(
+                [self._docker_bin(), "rm", "-f", name],
+                capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return out.returncode == 0
+
     def models(self) -> list:
         """候选模型最小面（agent-dir models.json 钉死的 gpt-load 路由单模）。"""
         return [self.model]
@@ -331,6 +356,7 @@ class Pi:
         agora_home = os.path.realpath(agora_home)
         agent = "/work/pi-home/agent"
         argv = [self._docker_bin(), "run", "-i", "--rm",
+                "--name", container_name(env_dir, "agora-pi"),  # Req: F231
                 "--init",  # F189 B3 教训：tini 转发 SIGTERM（防孤儿容器）
                 "--network=host",
                 "-u", f"{os.getuid()}:{os.getgid()}",

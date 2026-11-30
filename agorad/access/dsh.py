@@ -45,6 +45,7 @@ HarnessRouter＝harness 分流面（create 按任务 harness 路由；注入/探
 共用本面，dispatch/health/messaging 由此分流）。
 """
 import collections
+import hashlib
 import itertools
 import json
 import os
@@ -61,6 +62,7 @@ _DEFAULT_IMAGE = "opencode-agora/f182-dsh-worker:1"
 _DEFAULT_MODEL = "glm-gptload/glm-5.3"
 _INIT_TIMEOUT = 180.0   # 握手：profile 装载＋插件树就绪（含冷启 pnpm workspace）
 _REQ_TIMEOUT = 30.0     # 请求应答（prompt 回执即时返回）
+_PROBE_TIMEOUT = 15.0   # Req: F231 容器探针/收割（docker inspect/rm）
 _EVENT_CAP = 4000       # 每会话累计事件上限（用量原料/健康摘要足够，防无界内存）
 _STDERR_TAIL = 60       # 容器诊断尾舱行数（失败报因用）
 
@@ -68,6 +70,15 @@ _STDERR_TAIL = 60       # 容器诊断尾舱行数（失败报因用）
 def payload_root():
     """dsh 载荷根（仓/安装 payload 顶层：dsh-shim/＋agora-plugin/ 所在）。"""
     return pathlib.Path(__file__).resolve().parents[2]
+
+
+def container_name(env_dir, prefix):
+    """Req: F231 确定性容器名：``<prefix>-<sha256(realpath(env))[:16]>``——
+    spawn（--name）/判死探针（docker inspect）/容器收割（rm -f）共一判据；
+    同 env 同名跨 agorad 重启稳定（探针/收割不依赖内存注册表）。"""
+    digest = hashlib.sha256(
+        os.path.realpath(str(env_dir)).encode("utf-8")).hexdigest()[:16]
+    return f"{prefix}-{digest}"
 
 
 def _read_gitdir_file(path):
@@ -306,6 +317,32 @@ class Dsh:
     def probe(self) -> dict:
         return {"ok": True, "dsh_image": self.image}
 
+    def container_dead(self, env_dir) -> bool:
+        """Req: F231 判死探针（容器状态）：docker inspect 确定性名——在册且
+        非 running（exited/dead）＝确认死；无名容器（--rm 已回收/前代匿名
+        容器）/inspect 失败（daemon 不可达）＝False 免判 fail-open。"""
+        name = container_name(env_dir, "agora-dsh")
+        try:
+            out = subprocess.run(
+                [self._docker_bin(), "inspect", "--format",
+                 "{{.State.Status}}", name],
+                capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return out.returncode == 0 and out.stdout.strip() != "running"
+
+    def terminate_env(self, env_dir) -> bool:
+        """Req: F231/F223 容器收割面：docker rm -f 确定性名（幂等——
+        无名容器 rc!=0＝False 即 no-op）。"""
+        name = container_name(env_dir, "agora-dsh")
+        try:
+            out = subprocess.run(
+                [self._docker_bin(), "rm", "-f", name],
+                capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return out.returncode == 0
+
     def models(self) -> list:
         """候选模型最小面（cordis.worker.yml 钉死的 gpt-load 路由单模）。"""
         return [self.model]
@@ -334,6 +371,7 @@ class Dsh:
         # dsh_bin 形态（复用 run-worker.sh）：写闸归 shim 判定链（F182 V1
         # 实证 danger-full-access 下越界写仍拒）＋headless worker 零交互。
         argv = [self._docker_bin(), "run", "-i", "--rm",
+                "--name", container_name(env_dir, "agora-dsh"),  # Req: F231
                 "--network=host",
                 "-u", f"{os.getuid()}:{os.getgid()}",
                 "-e", self._glm_key_env,
@@ -564,7 +602,9 @@ class HarnessRouter:
     create 按任务 harness 路由（dsh/pi 缺席即拒＝can_spawn 熔断口径）；
     注入/探活按 sid 路由：dsh/pi 注册表命中各归其主，否则透传 oc。
     probe/models 恒走 oc（doctor 面口径不变）。model 仅显式携带时透传（
-    v3 oc inject 两参面不被 v2 专属 kwarg 打爆）。"""
+    v3 oc inject 两参面不被 v2 专属 kwarg 打爆）。Req: F231 判死探针
+    confirmed_dead/世代 generation/容器收割 terminate_env 按 harness 分流
+    （探针路由与 create 同款——行 harness 权威，非 sid 注册表）。"""
 
     def __init__(self, oc, dsh=None, pi=None):
         self._oc = oc
@@ -614,6 +654,40 @@ class HarnessRouter:
         # Req: F223 worker 收割终止面（v1＝oc 宿主；dsh/pi 容器收割后续留位
         # ——tasksvc 恒按任务 harness 闸在非 oc 宿主跳过收割，路由面仅 oc sid）
         return self._route(sid).terminate(sid)
+
+    # ---- Req: F231 判死探针/世代/容器收割（harness 路由） ----
+
+    def generation(self):
+        """oc 服务世代（发现面同源）；face 缺 generation 面/读失＝None 免判。"""
+        fn = getattr(self._oc, "generation", None)
+        if not callable(fn):
+            return None
+        try:
+            return fn()
+        except Exception:
+            return None
+
+    def confirmed_dead(self, harness, worker_gen=None, env_dir=None) -> bool:
+        """Req: F231 判死探针（宿主级证据，harness 路由——create 同款按
+        harness 分流）：oc＝世代比对（行记世代 vs 当前世代，失配＝服务重启
+        前会话物理不可能存活）；dsh/pi＝容器状态探针（docker inspect
+        确定性名，非 running＝确认死）。恒 False＝活/免判（探测不可达
+        fail-open，③ 通道；行无世代证据＝免判——前代派发行）。"""
+        if harness == "dsh" and self._dsh is not None:
+            return bool(env_dir) and self._dsh.container_dead(env_dir)
+        if harness == "pi" and self._pi is not None:
+            return bool(env_dir) and self._pi.container_dead(env_dir)
+        cur = self.generation()
+        return bool(cur) and bool(worker_gen) and cur != worker_gen
+
+    def terminate_env(self, harness, env_dir):
+        """Req: F231/F223 dsh/pi 容器收割面（确认死旁路专用——杀无活物）；
+        oc 宿主收割走 terminate(sid) 既有面（本面恒 False）。"""
+        if harness == "dsh" and self._dsh is not None:
+            return self._dsh.terminate_env(env_dir)
+        if harness == "pi" and self._pi is not None:
+            return self._pi.terminate_env(env_dir)
+        return False
 
     def last_message(self, sid):
         return self._route(sid).last_message(sid)

@@ -10,7 +10,10 @@ import access/storage，零 SQL（架构守卫在 test_architecture.py）；oc �
 
 tick 顺序：wait_scan（F124 解析先行）→ 快照 → 逐活动任务探 worker 会话
 （死→recover 钩 reinject 决策〔可桩化，真实重建归 T13 e2e〕，失败升级
-reinject-fail/dispatcher-dead；oc 不可达≠死——该轮整体免判不误杀）→
+reinject-fail/dispatcher-dead；oc 不可达≠死——该轮整体免判不误杀。Req:
+F231 确认死快道：宿主级证据（oc 世代失配/dsh·pi 容器 exited）判死先于
+会话面——懒加载记录不算活，秒级唤醒免 20min 静默边与 nudge；探针 False
+零变化——②深潜梯子③免判通道不动）→
 边沿判僵（20min 阈；busy 回合/waiting_on/in_gate/gate_resource.waiting
 免判；离开候选集复位、再僵再拍；重复升级 ×4 退避封顶 24h；env 在册不在
 盘改拍一次性 env-gone〔每丢失周期恰一次〕；nudge 成功即布防 F160 僵死
@@ -196,8 +199,22 @@ class HealthService:
 
     # ---- tick 主循环 ----
 
+    def _confirmed_dead(self, t):
+        """Req: F231 判死探针（宿主级证据）：经注入 oc face 的
+        confirmed_dead 面（HarnessRouter 按 harness 路由——oc 世代比对/
+        dsh·pi 容器探针）；桩/缺席（F231 前桩形、显式 URL 部署）＝False
+        免判；探测异常恒 False（fail-open ③ 通道，宁漏杀不误杀）。"""
+        fn = getattr(self._oc, "confirmed_dead", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(t.harness or "opencode", t.worker_gen, t.env_dir))
+        except Exception:
+            return False
+
     def tick(self):
-        """wait_scan 先行（解析后恢复活性口径）→ 探活 → 判僵 → 交付观测。"""
+        """wait_scan 先行（解析后恢复活性口径）→ 探活（Req: F231 确认死
+        快道：宿主级证据判死直落死会话处理，免静默边）→ 判僵 → 交付观测。"""
         self._wait_scan()
         tasks = {t.id: t for t in self._store.tasks_all()}
         oc_down = False
@@ -210,6 +227,13 @@ class HealthService:
             except Exception:  # oc 不可达≠会话死：本轮免判（含僵态），勿误杀
                 oc_down = True
                 continue
+            if data is not None and self._confirmed_dead(t):
+                # Req: F231 快道：宿主级证据判死（oc 世代失配/dsh·pi 容器
+                # exited）——懒加载会话记录不算活（重启后记录在新进程被懒载
+                # 是 40min 慢恢复的病灶）。直落死会话处理（reinject/升级），
+                # 免 20min 静默边与 nudge；探针 False（免判/活）零变化——
+                # ②深潜梯子与 ③免判通道不动。
+                data = None
             if data is None:
                 manages = any(x.dispatcher_sid == t.worker_sid
                               and x.state in _IN_FLIGHT for x in tasks.values())

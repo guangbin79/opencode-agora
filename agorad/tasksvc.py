@@ -36,6 +36,20 @@ from agorad.domain import (Credential, DeliveryState, Event, InvalidTransition,
                            reset_fail_streak, task_transition,
                            dispatch_secret_key)
 
+
+def worker_generation(oc):
+    """Req: F231 — dispatch/reinject 记账用 oc 世代读取：face 有
+    generation 面（Oc/HarnessRouter）则取；桩/缺席/读失＝None 免判
+    （fail-open ③ 通道）。分层：tasksvc 禁 import access（架构守卫），
+    仅经注入 face 反射调用；非 oc 宿主调用方恒不记（容器探针不走世代）。"""
+    fn = getattr(oc, "generation", None)
+    if not callable(fn):
+        return None
+    try:
+        return fn()
+    except Exception:
+        return None
+
 _MAX_DEPTH = 3
 _QUOTA = 6  # F41/F45：池并发配额
 _ACTIVE = frozenset({"dispatched", "running", "done", "verify_failed",
@@ -380,7 +394,11 @@ class TaskService:
         探测失败宁拒派不双跑；名下未结案子任务＝重派丢所有权（reinject
         有子链改绑语义、本车道无）fail-closed 让位归 cancel 先清子链或
         reinject 车道（round-4 终审）；门内/受控等待自免（正常态）。
-        回 (僵态基线 ts_ms 或 None, cause)——cause 落拒绝文案作
+        Req: F231 确认死通道（旁路）：宿主级证据（oc 世代失配/dsh·pi 容器
+        exited）→ 会话面判据失真（懒加载记录不算活、busy/fresh 时间域是
+        重启前残值）——直通放行重派（cause=confirmed_dead，收割面顺跑杀
+        无活物）；open_children 仍在挡（重派丢子链所有权，让位 reinject
+        车道）。回 (僵态基线 ts_ms 或 None, cause)——cause 落拒绝文案作
         fail-closed 审计。"""
         wsid = t.worker_sid
         if not wsid:
@@ -388,6 +406,10 @@ class TaskService:
         if any(x.dispatcher_sid == wsid and x.state not in _FROZEN
                for x in self._store.tasks_all()):
             return None, "open_children"
+        if self._confirmed_dead(t):
+            # Req: F231 旁路基线＝last_seen/created（年龄证据随审计）；
+            # 探针恒 False（免判/活）时零变化——下方会话面判定原样执行
+            return t.last_seen_ms or t.created_ms or 0, "confirmed_dead"
         try:
             data = self._oc.session(wsid)
         except Exception:  # shortcut: 裸 except 兜 oc 探测全部失败形态（F28 同款）
@@ -409,7 +431,21 @@ class TaskService:
             base = born
             if self._now() - born <= self._stale_after_ms:
                 return None, "session_young"
-        return base, "stale"
+        return base, "stalled"  # Req: F231 note 前缀＝cause（stalled 路径
+        # 格式与 v2 逐字同形；confirmed_dead 旁路见上）
+
+    def _confirmed_dead(self, t):
+        """Req: F231 判死探针（宿主级证据）：经注入 oc face 的
+        confirmed_dead 面（HarnessRouter 按 harness 路由——oc 世代比对/
+        dsh·pi 容器探针）；桩/缺席（F231 前桩形、显式 URL 部署）＝False
+        免判，探测异常恒 False（fail-open，宁漏杀不误杀）。"""
+        fn = getattr(self._oc, "confirmed_dead", None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(t.harness or "opencode", t.worker_gen, t.env_dir))
+        except Exception:
+            return False
 
     def _dispatch_as(self, tid, actor_sid, t):
         stale_note = None
@@ -422,7 +458,12 @@ class TaskService:
                 self._reject(tid, actor_sid, "conflict",
                              f"running 不可重派（{why}；stalled 可重派；"
                              "仅 todo/blocked）")
-            stale_note = (f"stalled_redispatch "
+            if why == "confirmed_dead":
+                # Req: F231 确认死旁路收割（create 前清确定性容器名——探针
+                # 已证死＝杀无活物；oc 宿主收割走下方既有 _harvest_worker）
+                if (t.harness or "opencode") != "opencode":
+                    self._harvest_dead_container(tid, t, actor_sid)
+            stale_note = (f"{why}_redispatch "
                           f"stale_age_s={max(0, int((self._now() - base) / 1000))}")
             if t.last_seen_ms:  # v2 同款证据尾缀（在场时随审计）
                 stale_note += (f" last_seen_age_s="
@@ -536,6 +577,11 @@ class TaskService:
             if new_env:
                 self._reclaim_env(tid, env, actor_sid, "tasksvc:dispatch_spawn")  # Req: ag-0e6ca3
             self._reject(tid, actor_sid, "conflict", f"can_spawn: {e}")
+        # Req: F231 dispatch 记 oc 世代（判死证据随派入行）。create 后读：
+        # 读先于 create 会把「读后重启」误记旧世代＝下轮误杀活会话——
+        # 错杀方向（F15 教训）反向取「读后重启漏判」＝回落慢梯子（安全）。
+        gen = (worker_generation(self._oc)
+               if (t.harness or "opencode") == "opencode" else None)
         token = secrets.token_hex(16)
         now = self._now()
         msg = None
@@ -576,6 +622,7 @@ class TaskService:
                 task = task_transition(fresh, "dispatched", now_ms=now)
                 task = dataclasses.replace(
                     task, worker_sid=wsid, env_dir=env, env_base=env_base,
+                    worker_gen=gen,  # Req: F231 判死证据随派入行
                     delivery=delivery if delivery is not None else fresh.delivery)
                 self._store.upsert_task(self._merge_seen(task))
                 self._store.append_event(self._ev(
@@ -1434,6 +1481,31 @@ class TaskService:
         if not isinstance(tid, str) or not tid or "/" in tid or "\\" in tid:
             raise ContractError("invalid_argument",
                                 f"tid 形态非法（收到 {tid!r}）", {"task": tid})
+
+    def _harvest_dead_container(self, tid, t, actor):
+        """Req: F231/F223 — 确认死旁路的 dsh/pi 容器收割（杀无活物）：
+        经注入 oc face 的 terminate_env 面（HarnessRouter 按 harness 路由，
+        确定性容器名 docker rm -f）——create 前清名防同名冲突。best-effort
+        恒不阻断重派（收割败下轮 tick 侧探针复判）；纯 no-op（无名容器）
+        零审计＝幂等；有实效才落 worker_harvest 审计行。oc 宿主不经本面
+        （既有 _harvest_worker terminate 侧收口）。"""
+        fn = getattr(self._oc, "terminate_env", None)
+        if not callable(fn):
+            return
+        try:
+            ok = bool(fn(t.harness, t.env_dir))
+        except Exception:
+            return  # best-effort：收割败不挡重派
+        if not ok:
+            return  # 无名容器（--rm 已回收/前代匿名）＝no-op 零审计
+        try:
+            with self._store.uow():
+                self._store.append_event(self._ev(
+                    self._now(), actor, EV_HARVEST, tid,
+                    {"worker": t.worker_sid,
+                     "note": "tasksvc:f231_bypass;container_rm"}))
+        except Exception:
+            pass  # 尽力而为（观测面病不断主流程——_harvest_worker 同口径）
 
     def _harvest_worker(self, tid, worker_sid, harness, actor, site):
         """Req: F223 — 旧 worker 收割（best-effort，恒不阻断主流程）：重派/

@@ -56,7 +56,7 @@ from agorad.healthsvc import HealthService
 from agorad.ledger_view import LedgerViewService  # Req: F215
 from agorad.mail import send_email  # Req: F207 邮件三件（core/health.send_email v3 新家）
 from agorad.messaging import MessagingService
-from agorad.tasksvc import TaskService
+from agorad.tasksvc import TaskService, worker_generation  # Req: F231 reinject 世代记账
 from agorad.timersvc import TimerService
 
 # F32 门环境消毒（压缩版）：剥服务自身态变量后显式副本传子进程
@@ -437,10 +437,12 @@ class Recover:
     startup：启动复查——dispatched/running 且有 worker_sid 的任务逐个探活
     （oc 不可达≠死，本轮免判），死会话 reinject。reinject：oc.create 同
     BOOT 语义（(reinject) 标记＋任务页/env/合同——先 check_mail 补拉）→
-    新 sid 覆写 worker_sid＋嵌套子任务 dispatcher_sid 同步（dispatcher_
-    rebind 审计）→auth.rebind 旧牌改绑新会话（token 本体不变）→reinjected
-    审计行→凭据文件重写＋直投（失败落消息兜底，kind=credential）。任何
-    失败返回 False 不抛：先 create 成功才覆写行，不半写。"""
+    新 sid 覆写 worker_sid（Req: F231 连带记当前 oc 世代——判死证据随
+    改绑入行，下轮 tick 世代比对即认新活）＋嵌套子任务 dispatcher_sid
+    同步（dispatcher_rebind 审计）→auth.rebind 旧牌改绑新会话（token
+    本体不变）→reinjected 审计行→凭据文件重写＋直投（失败落消息兜底，
+    kind=credential）。任何失败返回 False 不抛：先 create 成功才覆写行，
+    不半写。"""
 
     _REINJECTABLE = frozenset({"dispatched", "running"})
     _NESTED_OPEN = frozenset({"todo", "dispatched", "running", "done",
@@ -508,6 +510,11 @@ class Recover:
             return False
         old = t.worker_sid
         now = self._now()
+        # Req: F231 改绑即落当前 oc 世代（判死证据随新 worker 入行；create
+        # 后读——错杀方向反向，安全口径同 tasksvc dispatch 记账；非 oc 宿主
+        # 恒 None，容器探针不走世代面）
+        gen = (worker_generation(self._oc)
+               if (t.harness or "opencode") == "opencode" else None)
         with self._repo.uow():
             fresh = self._repo.get_task(tid)
             if (fresh is None or fresh.state not in self._REINJECTABLE
@@ -516,7 +523,7 @@ class Recover:
                 # 失败——False 会令 tick 对合法重派误升级 reinject-fail
                 # （孤儿会话无 oc delete 面，交会话 GC——B-F5/C2 在案）
             self._repo.upsert_task(dataclasses.replace(
-                fresh, worker_sid=wsid, updated_ms=now))
+                fresh, worker_sid=wsid, worker_gen=gen, updated_ms=now))
             for c in self._repo.tasks_all():
                 if c.dispatcher_sid == old and c.state in self._NESTED_OPEN:
                     self._repo.upsert_task(dataclasses.replace(

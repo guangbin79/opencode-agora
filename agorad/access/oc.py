@@ -3,6 +3,9 @@
 实测形状（opencode v2.1.4，tests/e2e/oc_probe.ts → /tmp/opencode/oc-probe.json）：
 - 服务发现：`$XDG_STATE_HOME/opencode/service.json` {url,password,pid,version}（serve --service 写）；
   API＝<url>/api/*，Basic auth `opencode:<password>`；discover() 回 (url, password)。
+- Req: F231 世代：generation() 同源读 service.json 身份对 `<id>/<pid>`（实例
+  UUID＋进程号，任一变＝服务重启——实证 2.4.3 无 started 键）＝判死探针比对
+  原料；缺失/坏文件/无身份键 None＝免判 fail-open。
 - create：POST /session {}→{data:{id}}；POST /session/{sid}/move {directory}→204（绑任务 env）；
   boot 文本＝POST /session/{sid}/prompt {text}。
 - model（F55）是 prompt 逐回合参数非会话属性：create/inject 携 model 时 prompt body 附
@@ -53,12 +56,47 @@ def discover(state_home=None):
 
     缺失/损坏 → (None, None)——调用方回落 AGORA_OC_URL 显式指定或报错。
     """
-    root = Path(state_home or os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     try:
-        sj = json.loads((root / "opencode" / "service.json").read_text())
+        sj = _service_json(state_home)
         return sj.get("url"), sj.get("password")
     except (OSError, ValueError):
         return None, None
+
+
+def _service_json(state_home=None):
+    """发现源单点读（discover/generation 共用，Req: F231 同源纪律）。"""
+    root = Path(state_home or os.environ.get("XDG_STATE_HOME")
+                or Path.home() / ".local/state")
+    return json.loads((root / "opencode" / "service.json").read_text())
+
+
+def generation(state_home=None):
+    """Req: F231 — oc 服务世代（判死探针原料，发现面同源读）：
+    service.json 身份对 ``<id>/<pid>``（实例 UUID＋进程号，任一变＝服务
+    重启）。实证 opencode 2.4.3 无 started 键——id/pid 承担同语义（实例
+    唯一标识）。缺失/损坏/无身份键 → None＝免判（fail-open）。
+    """
+    try:
+        sj = _service_json(state_home)
+    except (OSError, ValueError):
+        return None
+    ident, pid = sj.get("id"), sj.get("pid")
+    if not ident and pid is None:
+        return None
+    return f"{ident}/{pid}"
+
+
+def worker_generation(oc):
+    """Req: F231 — oc face 的世代读取（tasksvc/compose 记账用）：face 有
+    generation 面（Oc/HarnessRouter）则取；桩/缺席＝None 免判；读失
+    （发现面异常）＝None 免判不炸记账。"""
+    fn = getattr(oc, "generation", None)
+    if not callable(fn):
+        return None
+    try:
+        return fn()
+    except Exception:
+        return None
 
 
 class OcUnavailable(Exception):
@@ -197,6 +235,10 @@ class Oc:
     def probe(self) -> dict:
         info = self._get("/info")
         return {"ok": True, "oc_version": info.get("version")}
+
+    def generation(self) -> str | None:
+        """Req: F231 — oc 服务世代（发现面同源读；判死探针比对原料）。"""
+        return generation()
 
     def models(self) -> list[str]:
         """候选模型清单（F56）：/agent 生效绑定 ∪ /config 缺省与 agents 绑定，policies 过滤。

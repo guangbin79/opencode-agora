@@ -165,6 +165,10 @@ class Task:
     waiting_on: str | None = None  # 受控等待（F124）
     client_key: str | None = None  # (root_sid,key) 唯一（F95）
     last_seen_ms: int | None = None  # 活动心跳（节流持久：批量窗 ≤5s，§3）
+    # Req: F231 判死探针证据：dispatch/reinject 时记 oc 服务世代（发现面
+    # service.json 身份对）；tick/dispatch 比对当前世代，失配＝宿主级确认死
+    # （重启前会话物理不可能存活）。非 oc 宿主不记（容器探针走 env 容器名）。
+    worker_gen: str | None = None
     project_dir: str | None = None
     target_branch: str | None = None
     env_dir: str | None = None

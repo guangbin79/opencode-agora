@@ -44,6 +44,7 @@ class TestEntities(unittest.TestCase):
             "fail_streak", "cancel_reason", "after", "waiting_on",
             "client_key", "last_seen_ms", "project_dir", "target_branch",
             "env_dir", "env_base", "commit", "rebased_from", "usage",
+            "worker_gen",  # Req: F231 判死证据（dispatch/reinject 记 oc 世代）
             "verify", "verify_pending", "verify_base_exempt", "review_cmd",
             "delivery", "gate", "probe", "blocked_reason",  # Req: F130
             "legacy_extra_json"})  # usage＝Req: F211 (F57) 经济投影
