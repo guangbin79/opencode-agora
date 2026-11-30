@@ -19,6 +19,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock  # Req: F231 create 清残名锚（AGORA_DSH_DOCKER 注入）
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -177,6 +178,38 @@ class TestDshAdapter(unittest.TestCase):
 
     def _proc(self):
         return self.proc_holder["proc"]
+
+    def test_create_reaps_stale_container_name(self):  # Req: F231（ocr 轮2）
+        """create 前清前代残名：非 running 残名（exited 蹲占确定性名）幂等
+        收割——docker run --name 硬冲突面不设回收则 reinject 车道逐 tick
+        名冲突永久失败。"""
+        args_path = self.tmp / "docker-args"
+        script = self.tmp / "fake-docker"
+        script.write_text(
+            "#!/bin/sh\necho \"$@\" > '" + str(args_path) + "'\n"
+            "echo exited\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+        with mock.patch.dict(os.environ,
+                             {"AGORA_DSH_DOCKER": str(script)}):
+            sid = self.dsh.create(str(self.env_dir), "BOOT-TEXT")
+        self.assertTrue(sid.startswith("session-"))
+        calls = args_path.read_text(encoding="utf-8").split()
+        self.assertEqual(calls[:2], ["rm", "-f"])  # 残名收割先于 run
+        name = calls[2]
+        self.assertTrue(name.startswith("agora-dsh-"))
+        argv = self._proc().argv  # run 侧挂同名（判死探针/收割共判据）
+        self.assertEqual(argv[argv.index("--name") + 1], name)
+
+    def test_create_no_reap_when_container_absent_or_alive(self):
+        """无名容器（rc!=0）＝免判零收割——create 直落 spawn。"""
+        script = self.tmp / "fake-docker"
+        script.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        script.chmod(0o755)
+        with mock.patch.dict(os.environ,
+                             {"AGORA_DSH_DOCKER": str(script)}):
+            sid = self.dsh.create(str(self.env_dir), "BOOT-TEXT")
+        self.assertTrue(sid.startswith("session-"))  # 无残名照常建
+        self.assertFalse((self.tmp / "docker-args").exists())
 
     def test_create_handshake_and_sid(self):
         sid = self.dsh.create(str(self.env_dir), "BOOT-TEXT")

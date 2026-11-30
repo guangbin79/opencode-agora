@@ -18,6 +18,7 @@ import queue
 import threading
 import time
 import unittest
+from unittest import mock  # Req: F231 create 清残名锚（AGORA_PI_DOCKER 注入）
 import urllib.error
 import urllib.request
 import uuid
@@ -210,6 +211,25 @@ class TestPiAdapter(unittest.TestCase):
         self.assertEqual(prompt, {"type": "prompt", "message": "BOOT-TEXT"})
         name = proc.server.requests[1][1]
         self.assertEqual(name["name"], "t1: 标题")
+
+    def test_create_reaps_stale_container_name(self):  # Req: F231（ocr 轮2）
+        """create 前清前代残名（dsh 同款）：exited 蹲占确定性名幂等收割。"""
+        args_path = self.tmp / "docker-args"
+        script = self.tmp / "fake-docker"
+        script.write_text(
+            "#!/bin/sh\necho \"$@\" > '" + str(args_path) + "'\n"
+            "echo exited\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+        with mock.patch.dict(os.environ,
+                             {"AGORA_PI_DOCKER": str(script)}):
+            sid = self.pi.create(str(self.env_dir), "BOOT-TEXT")
+        self.assertTrue(sid)
+        calls = args_path.read_text(encoding="utf-8").split()
+        self.assertEqual(calls[:2], ["rm", "-f"])  # 残名收割先于 run
+        name = calls[2]
+        self.assertTrue(name.startswith("agora-pi-"))
+        argv = self._proc().argv  # run 侧挂同名（判死探针/收割共判据）
+        self.assertEqual(argv[argv.index("--name") + 1], name)
 
     def test_create_argv_shape(self):
         """spawn 形态（run-pi-worker.sh 同款）：docker run -i＋host 网络＋

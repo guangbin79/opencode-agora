@@ -179,6 +179,10 @@ class Pi:
                 f"model 须为 provider/model 形（收到 {route!r}）")
         pi_home = pathlib.Path(env_dir) / ".pi-worker-home"
         self._seed_agent_dir(pi_home / "agent")
+        # Req: F231 spawn 前清前代残名（ocr 轮 2；dsh 同款）——非 running
+        # 残名幂等收割（docker run --name 硬冲突面，覆盖全 create 车道）
+        if self.container_dead(env_dir):
+            self.terminate_env(env_dir)
         w = _Worker(env_dir, pi_home, _now_ms())
         try:  # spawn 纳入契约 try（docker 缺失→PiUnavailable 而非裸
             # FileNotFoundError 穿透 OcUnavailable 同角色契约）

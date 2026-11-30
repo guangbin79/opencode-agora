@@ -219,6 +219,13 @@ class Dsh:
                 "GLM key 缺失（进程 env GLM_API_KEY 或 opencode 凭据库）")
         dsh_home = pathlib.Path(env_dir) / ".dsh-worker-home"
         dsh_home.mkdir(parents=True, exist_ok=True)
+        # Req: F231 spawn 前清前代残名（ocr 轮 2：docker run --name 硬冲突
+        # ——残名蹲占曾致 reinject/startup 车道逐 tick 名冲突永久失败）：
+        # 非 running 残名＝已死容器幂等收割（一处覆盖全 create 车道）；
+        # running 残名＝活物在场照旧冲突拒派（fail-closed 防同 env 双
+        # worker——tasksvc 旁路收割另有审计，此处纯回收）
+        if self.container_dead(env_dir):
+            self.terminate_env(env_dir)
         route = model or self.model
         if "/" not in route:  # OCR round2 #13：坏形早拒（契约口径）
             raise DshUnavailable(

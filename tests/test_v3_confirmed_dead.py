@@ -633,6 +633,24 @@ class TestPiContainerProbe(unittest.TestCase):
         self.assertTrue(name.startswith("agora-pi-"))
 
 
+# ---- 附：authsvc bind_worker 换号清世代证据（ocr 轮 2 采纳④） ----
+
+
+class TestBindWorkerGen(_Base):
+    def test_rebind_clears_stale_generation(self):
+        """换号自愈改绑 worker_sid 但不知新会话世代——行留旧世代＝下轮
+        误杀活 rebound worker（假阳性）。清 worker_gen=None＝免判回落
+        慢通道（前代行同款），待下轮 dispatch/reinject 重记。"""
+        from agorad.authsvc import AuthService
+        tid = self.seed("ag-b1", state="running", worker_sid=WORKER,
+                        worker_gen="g1", last_seen_ms=self.clock.ms)
+        auth = AuthService(self.storage, home=str(self.home.path),
+                           clock=self.clock, oc=self.oc)
+        self.put_worker_cred(tid, WORKER, "tok-b1")
+        self.assertEqual(auth.bind_worker(WORKER, "ses-new9"), "ses-new9")
+        self.assertIsNone(self.storage.get_task(tid).worker_gen)
+
+
 # ---- 附：Recover reinject 落新世代 ----
 
 

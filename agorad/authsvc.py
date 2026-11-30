@@ -313,7 +313,10 @@ class AuthService:
                 if t is None or t.state not in _ACTIVE:
                     continue  # 改绑窗内结案：终态行冻结不覆写
                 self._store.upsert_task(dataclasses.replace(
-                    t, worker_sid=caller, updated_ms=now))
+                    t, worker_sid=caller, worker_gen=None,  # Req: F231
+                    # 换号自愈不知新会话世代——行留旧世代＝下轮世代比对假
+                    # 阳性误杀活 rebound worker；清证据＝免判回落慢通道
+                    updated_ms=now))
                 self._store.append_event(self._ev(
                     now, sid, EV_WORKER_REBOUND, t.id,
                     {"from": sid, "to": caller}))
