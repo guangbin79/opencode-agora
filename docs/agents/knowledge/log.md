@@ -37,3 +37,7 @@
 ## [2026-11-30] ingest | session-lifecycle
 - 会话生命周期弧线归档（Req: F233，ag-510835）：modules/session-lifecycle.md 新页——三段式（机制层判据直可复用/判例逐字引 20 处/复用点），覆盖四杀弹道、八误报三查取证法、40min 慢恢复时序图、F232 自被误报闭环例；index 模块列表登记
 - Types: Decision/Strategy/Bug/Module Info
+
+## [2026-11-30] ingest | ag-419ad3
+- 关键模式新增「聚合计数与逐条过滤必须同源单点」：board_tui 失败桶口径漂移修复（272cdb9）提炼——计数/过滤双路径改口径必两侧同 diff，探针须 base 红判别
+- Types: Bug/Strategy

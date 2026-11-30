@@ -61,6 +61,7 @@
 - **BOOT 钉死命令双判据**（ag-345dcb，ag-aa8798 后续）：往 BOOT/行为指令文本里钉自查命令示例时必须核两面——①通道可用性（示例命令是否在 worker 实际执行通道可跑：pgrep/docker 不在 mcp-shell 白名单，须同步指路原生 shell，否则纪律 100% 摩擦）；②所有权视角一致性（pgrep/docker ps 是宿主全局视角而纪律所有权是 env 局部——同机多 worktree 常态下他任务/gate 构建恒命中，须限定「只认 cmdline 命中本 env 路径的进程行，他人任务的不算」，否则退化为等他任务的永等死锁）；reinject 短 boot（recover.py::_boot）不携本纪律属已知覆盖缺口（任务规格明禁改加载逻辑，待后续任务）
 - **e2e 裸拉 MCP 必沙箱 HOME**（20261112-081929-95c0）：直拉 agora_mcp.py 只覆写 AGORA_HOME 不够——write_pointer 仍写宿主 ~/.agora-home；子进程 env 必同时覆写 HOME，红跑后核对/恢复宿主指针
 - **AGORAD_SCRIPT 毒丸逐字契约**（F230 ocr 环实证，2026-11-30）：env 脚本值须逐字生效——/dev/null＝dsh/pi worker 隔离面防拉真 agorad 毒丸（F182，dsh-shim/run-worker.sh:46、pi-shim/run-pi-worker.sh:73）、不存在路径＝e2e 拒拉（t2/t3）；解析序对 env 候选加 is_file 类存在性过滤会击穿毒丸（/dev/null 非 regular file 被弃→回退真脚本）；lift 失败须 stderr 留诊断防最终报因只含连接层而丢 lift 因
+- **聚合计数与逐条过滤必须同源单点**（ag-419ad3，2026-11-30）：board_tui 计数行取服务端 buckets、桶视图过滤走本地 _bucket，两套口径漂移——服务端"失败"＝blocked＋delivery.status=failed（adapter.buckets），本地把 blocked 无条件归"阻塞"，实测 Failed=1 无条目（错显 Blocked 桶，按 3 键空）；修＝_bucket/_domain 改收 task dict 逐支镜像 adapter.buckets（失败沿用 blocked 色）；定式＝凡"计数取 A 面、过滤取 B 面"双路径，改口径必两侧同 diff，行为探针须 base 红（旧签名对 dict 返"在飞"）才有判别力
 
 ## 已知接受面
 
