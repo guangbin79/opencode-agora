@@ -275,6 +275,32 @@ class TestDispatchBypass(_Base):
         self.assertIn("confirmed_dead", self.dispatch_note(tid))
         self.assertEqual(self.oc.probed_harnesses, ["opencode"])
 
+    def test_stalled_dsh_redispatch_harvests_old_container(self):
+        """B 册 W1：stalled（容器活但零进展）重派＝前代 worker 随重派终止
+        （oc F223 终止面语义对等）——不清名则 --name 硬冲突致 F160 梯子
+        对 dsh 永久卡死。"""
+        tid = self.seed("ag-w1", state="running", worker_sid="session-w1",
+                        harness="dsh", env_dir="/tmp/envs/ag-w1",
+                        created_ms=self.clock.ms - 40 * MIN,
+                        last_seen_ms=self.clock.ms - 40 * MIN)
+        self.oc.record = {"time": {"created": 1, "updated": 1, "idle": 2}}
+        res = self.tasksvc.dispatch(tid, DISPATCHER, "dispatcher")
+        self.assertEqual(self.storage.get_task(tid).state, "dispatched")
+        self.assertEqual(self.oc.terminated_env, [("dsh", "/tmp/envs/ag-w1")])
+        self.assertIn("worker_sid", res)
+
+    def test_busy_dsh_still_rejected_without_harvest(self):
+        """W1 陪锚：busy 拒派先于收割（闸语义零变化——收割只在放行重派时）。"""
+        tid = self.seed("ag-w1b", state="running", worker_sid="session-w1b",
+                        harness="dsh", env_dir="/tmp/envs/ag-w1b",
+                        last_seen_ms=self.clock.ms)
+        self.oc.confirmed = False  # 容器 running：探针不判死
+        self.oc.record = {"time": {"created": 1, "updated": 99, "idle": 1}}
+        with self.assertRaises(ContractError) as cm:
+            self.tasksvc.dispatch(tid, DISPATCHER, "dispatcher")
+        self.assertIn("busy", cm.exception.message)
+        self.assertEqual(self.oc.terminated_env, [])
+
     def test_running_dsh_container_exited_redispatch_with_harvest(self):
         """Q1：dsh running＋容器 exited→放行重派＋容器收割顺跑（杀无活物）。"""
         tid = self.seed("ag-d2", state="running", worker_sid="session-abc",
@@ -661,6 +687,16 @@ class TestRecoverGen(_Base):
         return Recover(self.storage, self.oc, self._gitx_stub(), self.auth,
                        self.messaging, home=str(self.home.path),
                        clock=self.clock)
+
+    def test_reinject_harvests_live_orphan_container(self):
+        """B 册 W2：agorad 重启后注册表空、旧容器仍活——reinject create 前
+        清名（不清则逐 tick 名冲突永久失败，EOF 悬挂窗内不可自愈）。"""
+        tid = self.seed("ag-w2", state="running", worker_sid="session-w2",
+                        harness="dsh", env_dir="/tmp/envs/ag-w2")
+        self.assertTrue(self._recover().reinject(tid))
+        self.assertEqual(self.oc.terminated_env, [("dsh", "/tmp/envs/ag-w2")])
+        self.assertNotEqual(self.storage.get_task(tid).worker_sid,
+                            "session-w2")  # 新 worker 接管
 
     def test_reinject_records_current_gen(self):
         tid = self.seed("ag-r1", state="running", worker_sid=WORKER,

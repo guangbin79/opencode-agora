@@ -515,6 +515,17 @@ class Recover:
         # 恒 None，容器探针不走世代面）
         gen = (worker_generation(self._oc)
                if (t.harness or "opencode") == "opencode" else None)
+        # Req: F231 前代容器收割（B 册 W2）：agorad 重启后注册表空、旧容器
+        # 仍活（EOF 自愈窗内名被蹲占）——create 前清名，否则 reinject 逐
+        # tick 名冲突永久失败；best-effort 恒不阻断（败由 reinject False
+        # 升级收口，下轮重试）
+        if t.worker_sid and (t.harness or "opencode") != "opencode":
+            fn = getattr(self._oc, "terminate_env", None)
+            if callable(fn):
+                try:
+                    fn(t.harness, t.env_dir)
+                except Exception:
+                    pass
         with self._repo.uow():
             fresh = self._repo.get_task(tid)
             if (fresh is None or fresh.state not in self._REINJECTABLE

@@ -458,11 +458,6 @@ class TaskService:
                 self._reject(tid, actor_sid, "conflict",
                              f"running 不可重派（{why}；stalled 可重派；"
                              "仅 todo/blocked）")
-            if why == "confirmed_dead":
-                # Req: F231 确认死旁路收割（create 前清确定性容器名——探针
-                # 已证死＝杀无活物；oc 宿主收割走下方既有 _harvest_worker）
-                if (t.harness or "opencode") != "opencode":
-                    self._harvest_dead_container(tid, t, actor_sid)
             stale_note = (f"{why}_redispatch "
                           f"stale_age_s={max(0, int((self._now() - base) / 1000))}")
             if t.last_seen_ms:  # v2 同款证据尾缀（在场时随审计）
@@ -567,6 +562,13 @@ class TaskService:
             # Req: F184/F191 harness 分流：非 opencode 走带 harness 面（
             # opencode 路径逐字不动——oc 注入桩零 churn）；路由归 HarnessRouter（compose）。
             hs = t.harness or "opencode"
+            # Req: F231/F223 前代容器收割（create 前清名——B 册 W1）：重派/
+            # 旁路对非 oc 宿主先终止旧容器（确定性名蹲占即 docker run 硬冲突，
+            # 不清则 F160 梯子对 dsh/pi 永久卡死）——oc 终止面 F223 语义对等
+            # （旧 worker 随重派终止）；busy/open_children 拒派路径先于此不入
+            # （闸语义零变化——仅放行重派才收割）
+            if t.worker_sid and hs != "opencode":
+                self._harvest_prev_container(tid, t, actor_sid)
             if hs != "opencode":
                 wsid = self._oc.create(env, boot, title=f"{tid}: {t.title}",
                                        model=t.model, harness=hs)
@@ -1482,13 +1484,15 @@ class TaskService:
             raise ContractError("invalid_argument",
                                 f"tid 形态非法（收到 {tid!r}）", {"task": tid})
 
-    def _harvest_dead_container(self, tid, t, actor):
-        """Req: F231/F223 — 确认死旁路的 dsh/pi 容器收割（杀无活物）：
+    def _harvest_prev_container(self, tid, t, actor):
+        """Req: F231/F223 — 重派时前代 dsh/pi 容器收割（create 前清名）：
         经注入 oc face 的 terminate_env 面（HarnessRouter 按 harness 路由，
-        确定性容器名 docker rm -f）——create 前清名防同名冲突。best-effort
-        恒不阻断重派（收割败下轮 tick 侧探针复判）；纯 no-op（无名容器）
-        零审计＝幂等；有实效才落 worker_harvest 审计行。oc 宿主不经本面
-        （既有 _harvest_worker terminate 侧收口）。"""
+        确定性容器名 docker rm -f）。两形：确认死旁路（探针已证死＝杀无
+        活物）与 stalled/再派（旧 worker 随重派终止——oc 终止面 F223 语义
+        对等；容器活而不清则 --name 硬冲突致梯子永久卡死，B 册 W1）。
+        best-effort 恒不阻断重派（收割败下轮 tick 侧复判）；纯 no-op（无名
+        容器）零审计＝幂等；有实效才落 worker_harvest 审计行。oc 宿主不经
+        本面（既有 _harvest_worker terminate 侧收口）。"""
         fn = getattr(self._oc, "terminate_env", None)
         if not callable(fn):
             return
@@ -1503,7 +1507,7 @@ class TaskService:
                 self._store.append_event(self._ev(
                     self._now(), actor, EV_HARVEST, tid,
                     {"worker": t.worker_sid,
-                     "note": "tasksvc:f231_bypass;container_rm"}))
+                     "note": "tasksvc:redispatch;container_rm"}))
         except Exception:
             pass  # 尽力而为（观测面病不断主流程——_harvest_worker 同口径）
 
