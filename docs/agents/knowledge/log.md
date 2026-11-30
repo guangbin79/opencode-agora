@@ -34,3 +34,6 @@
 ## [2026-11-29] ingest | knowledge-index
 - Added F222 default deliverable single-point service derivation: contracts drops edge default (absent=None→managed at tasksvc, F94), two faces converge, adapter compensation hack removed; lessons: wrong "v2 语义" comment silently swallows delivery (ag-75f78a/F220), edge-forced default false-trips worker matrix (403); client_key cross-version 409 note.
 - Types: Decision/Bug
+## [2026-11-30] ingest | session-lifecycle
+- 会话生命周期弧线归档（Req: F233，ag-510835）：modules/session-lifecycle.md 新页——三段式（机制层判据直可复用/判例逐字引 20 处/复用点），覆盖四杀弹道、八误报三查取证法、40min 慢恢复时序图、F232 自被误报闭环例；index 模块列表登记
+- Types: Decision/Strategy/Bug/Module Info

@@ -74,3 +74,4 @@
 | Module | Description | Summary Path | Detail Directory |
 |--------|-------------|--------------|------------------|
 | multi-harness | 多 harness worker（opencode/dsh/pi）全弧知识：三段式落地法、共享核心契约、双桥先例、容器配方、坑位八条（Req: F195） | ./docs/agents/knowledge/modules/multi-harness.md | ./docs/agents/knowledge/modules/ |
+| session-lifecycle | 会话生命周期弧线（2026-11-29/30 实战）：判僵三级分诊、世代追踪零误判证据、陈旧 env 反噬族四杀弹道、八误报三查取证法、40min 慢恢复时序、服务重启预案清单（Req: F233） | ./docs/agents/knowledge/modules/session-lifecycle.md | ./docs/agents/knowledge/modules/ |
