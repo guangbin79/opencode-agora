@@ -62,18 +62,23 @@ def _flat(lines):
                 out.append(seg)
     return out
 
-def _bucket(state):
-    """桶归属唯一口径：merged+closed→已合并；blocked→阻塞；cancelled→已取消；
+def _bucket(t):
+    """桶归属唯一口径（同 adapter.buckets 逐支对齐）：merged/closed→已合并；
+    blocked＋delivery.status=failed→失败，其余 blocked→阻塞；cancelled→已取消；
     其余（dispatched/running/done/verify_failed/reopened…）→在飞。"""
-    return ("已合并" if state in ("merged", "closed")
-            else "阻塞" if state == "blocked"
-            else "已取消" if state == "cancelled" else "在飞")
+    state = t["state"]
+    if state in ("merged", "closed"):
+        return "已合并"
+    if state == "blocked":
+        return ("失败" if (t.get("delivery") or {}).get("status") == "failed"
+                else "阻塞")
+    return "已取消" if state == "cancelled" else "在飞"
 
 
-def _domain(state):
-    """状态着色域：verify_failed/reopened 是续修态归在飞（同五桶口径）。"""
-    return {"已合并": "merged", "在飞": "fly",
-            "阻塞": "blocked", "已取消": "gone"}[_bucket(state)]
+def _domain(t):
+    """状态着色域：失败桶沿用 blocked 色，其余同五桶口径。"""
+    return {"已合并": "merged", "在飞": "fly", "失败": "blocked",
+            "阻塞": "blocked", "已取消": "gone"}[_bucket(t)]
 
 
 def _gkey(t):
@@ -180,7 +185,7 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
     else:                   # 旧响应无 buckets：本地计数兜底（同 _bucket 口径）
         buckets = dict.fromkeys(_BUCKETS, 0)
         for t in tasks.values():
-            buckets[_bucket(t["state"])] += 1
+            buckets[_bucket(t)] += 1
     rows = [Row("bucket", title=f"{'*' if name == bucket else ''}"
                 f"{_BUCKETS.index(name) + 1} {_LABELS.get(name, name)} {n}",
                 domain="bucket")  # 数字前缀＝键位 1-5 可发现性（gt-87f3c2）
@@ -214,7 +219,7 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
         note = " ".join(esc.get(tid, [])) or handoff or wait or art
         out.append(Row("task", tid, depth[tid], state, t.get("title", ""),
                        t.get("worker_sid"), rel_time(t.get("last_seen"), now),
-                       note, _domain(t["state"]),
+                       note, _domain(t),
                        Path(t["project_dir"]).name if t.get("project_dir")
                        else ""))
         for kind in esc.get(tid, []):
@@ -237,7 +242,7 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
                 t = tasks[tid]
                 if f and f not in f"{tid} {t.get('title', '')} {t['state']}".lower():
                     continue
-                if bucket is not None and _bucket(t["state"]) != bucket:
+                if bucket is not None and _bucket(t) != bucket:
                     continue
                 _emit(rows, tid)
         return rows
@@ -247,7 +252,7 @@ def build_rows(snap, events, filt="", now=None, expanded=None, bucket=None,
         t = tasks[tid]
         if f and f not in f"{tid} {t.get('title', '')} {t['state']}".lower():
             return False    # 过滤穿透折叠：命中行全部照常显示，不看 expanded
-        if bucket is not None and _bucket(t["state"]) != bucket:
+        if bucket is not None and _bucket(t) != bucket:
             return False    # 桶视图同语义穿透折叠（口径与计数行同源）
         return bool(f) or bucket is not None or _shown(tid)
 

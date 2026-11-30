@@ -100,6 +100,28 @@ class TestBuildRows(unittest.TestCase):
         self.assertEqual(dom, {"t1": "fly", "t2": "fly", "t3": "fly",
                                "t4": "merged", "t5": "blocked", "t6": "gone"})
 
+    def test_bucket_failed_delivery_matches_server(self):  # Req: ag-419ad3
+        """客户端 _bucket 与 adapter.buckets 对齐：blocked＋
+        delivery.status=failed→失败（不再错显 Blocked 桶）。"""
+        b = board_tui._bucket
+        self.assertEqual(b({"state": "blocked", "delivery": {
+            "status": "failed"}}), "失败")
+        self.assertEqual([b({"state": s, "delivery": None})
+                          for s in ("blocked", "merged", "cancelled",
+                                    "running")],
+                         ["阻塞", "已合并", "已取消", "在飞"])
+        self.assertEqual(board_tui._domain(
+            {"state": "blocked", "delivery": {"status": "failed"}}),
+            "blocked")  # 失败桶沿用 blocked 色
+        # 本地计数兜底端到端：失败条目归失败桶
+        s = snap(t1=dict(trow("blocked"), delivery={"status": "failed"}),
+                 t2=trow("blocked"))
+        buckets = [r.title for r in build_rows(s, [], now=NOW)
+                   if r.kind == "bucket"]
+        self.assertEqual(buckets, ["1 Merged 0", "2 In-flight 0",
+                                   "3 Failed 1", "4 Blocked 1",
+                                   "5 Cancelled 0"])
+
     def test_f125_note_priority_escalate_wait_artifact(self):  # Req: F125 A7/H
         """note 列最小产物观测：escalate > wait > art 优先；
         gate artifact 显示 art:<phase>:<rc>（rc 必须保留）。"""
