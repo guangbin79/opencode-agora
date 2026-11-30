@@ -20,6 +20,14 @@
 - **坑位：** ①oc 服务重启后 session() 照回会话记录（新进程懒加载）——「记录在＝活」是假象，判活面必须有宿主级证据通道；②oc 世代读取必须与实例绑定点交叉核验（发现面 URL≠实例 URL → None 免判）——无关本地 `opencode serve` 重启会把显式 URL 部署的远端活会话全数误判死（ocr 评审轮 1 拦截的 medium 误杀路径）；③合法非对象 JSON（`[]`/`42`）穿透 `(OSError, ValueError)` 守卫——损坏面判别要含 isinstance；④`docker run --name` 确定性名必须配双面回收：create 内清非 running 残名（幂等 rm -f，覆盖全 create 车道）＋重派/reinject 车道 create 前终止旧容器（stalled-live/重启活孤儿不收则 `--name` 硬冲突致 F160 梯子与恢复车道永久卡死——oc F223 终止面语义对等，终闸 B 册 W1/W2 拦截）；⑤改写 worker_sid 的写者要连带维护 worker_gen（dispatch/reinject 记新世代、bind_worker 换号清 None）——否则跨重启换号留旧世代＝误杀活 rebound worker
 - **When to reuse:** 任何「宿主服务重启杀死全部子会话」的判活面设计；任何从本地发现文件取宿主世代/身份的读取面
 
+### 判僵「结构活」门与判死快道并存（F232）（2026-11-30）
+
+- **Id:** multi-harness/structural-alive-gate
+- **Source:** ./docs/reqs/entries/F232.md
+- **Chosen:** 判僵候选判定加结构活 OR 门（env 工作区文件 mtime〔F15 平移，含目录〕∪ oc 会话尾条 time.created〔F52 同源，HarnessRouter.last_message 按 sid 路由三 harness 通用〕任一在 stale 窗内＝活着不入候选）；懒采样——last_seen 基线超阈才 walk/HTTP；一切采样失败＝无信号 fail-open 不判活（宁误拍不误豁免）
+- **坑位：** ①判死（F231）治「死了不知道」、结构活（F232）治「活着被冤枉」——同枚硬币两面，次序不可倒：tick 确认死快道在前、_stale_scan 结构活门在后，互不短路；②health 自身 nudge 会在 worker 会话落消息→尾条新鲜窗 ≤ stale_after（20min）恒被退避首档 GAP0（同 20min）覆盖，且 _zombie_scan 对离集布防任务窗尽照判——F160 梯子时序零扰动；**新增任何「会落会话消息」的活性信号前必须重证此覆盖论证**（新鲜窗一旦超退避首档，梯子会被自己的 nudge 致聋）；③F15 含目录口径＝空目录 mkdir 即活性——测试里「恢复在盘」场景须先老化目录才回「静默超阈」边沿（ag-ba7c22 实证翻红）；④oc 尾条 time.created 的 NaN/±Inf 绕得过 `isinstance(x,(int,float))`——NaN 炸 `int()`、Inf 使比较恒真＝永久免判，数字守卫一律配 `math.isfinite`（终闸 B 册 F1，`_task_msg_ts` 同口径先例）；⑤env 删盘任务不受结构活豁免（F72 env-gone 告警维度独立——豁免面只判「活着」，不吞「盘没了」，终闸 B 册 F2）
+- **When to reuse:** 判僵/免判面加任何新活性信号；worker 埋头原生干活（不碰 agora 服务）被误报 stalled 的同类误报治理
+
 ### 三段式落地法：探针→shim→服务侧（2026-11-29）
 
 - **Id:** multi-harness/three-phase-landing

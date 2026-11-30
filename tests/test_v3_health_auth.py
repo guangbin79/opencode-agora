@@ -660,6 +660,8 @@ class TestStaleScan(_Base):  # 断言6
         self.assertEqual(self.escalate_kinds(tid), [KIND_ENV_GONE])
         env = self.home.path / "env-restore"
         env.mkdir()  # 恢复在盘：回常规 stalled 边沿
+        ts = (self.clock.ms - 25 * MIN) / 1000.0  # Req: F232 含目录口径：
+        os.utime(env, (ts, ts))  # 新鲜 mkdir 本身＝结构活——老化才回「静默超阈」
         with self.storage.uow():
             self.storage.upsert_task(dataclasses.replace(
                 self.storage.get_task(tid), env_dir=str(env)))
@@ -670,6 +672,155 @@ class TestStaleScan(_Base):  # 断言6
         self.health.tick()
         self.assertEqual(self.escalate_kinds(tid),
                          [KIND_ENV_GONE, KIND_STALLED, KIND_ENV_GONE])
+
+
+class TestStructuralLiveness(_Base):  # Req: F232（F15 平移＋oc 尾条）
+    """判僵「结构活」信号：env 工作区文件在写（F15——os.walk 最新 mtime
+    含目录）／worker 会话尾条消息在窗内（F52 同源 GET /session/{sid}/message）
+    任一＝活着不入候选；两信号俱老＝升级照旧；信号缺/老/采故障＝无信号
+    fail-open 不判活照拍。"""
+
+    def stale_task(self, tid="ag-st", age=25 * MIN, **over):
+        over.setdefault("state", "running")
+        over.setdefault("worker_sid", WORKER)
+        over.setdefault("last_seen_ms", self.clock.ms - age)
+        self.seed(tid, **over)
+        self.oc.sessions[WORKER] = {"time": {"updated": 0, "idle": 1}}
+        return tid
+
+    def env_dir(self, file_age=5 * MIN, dir_age=None, name="env-f232"):
+        """真 env 夹具：文件/目录 mtime 分龄可控（F15 含目录口径——
+        空目录 mkdir 的新鲜 mtime 本身即活性）。"""
+        d = self.home.path / name
+        d.mkdir()
+        (d / "work.txt").write_text("x")
+        fts = (self.clock.ms - file_age) / 1000.0
+        os.utime(d / "work.txt", (fts, fts))
+        dts = (self.clock.ms - (dir_age if dir_age is not None
+                                else file_age)) / 1000.0
+        os.utime(d, (dts, dts))
+        return str(d)
+
+    def test_env_recent_write_exempts(self):
+        # F232 主锚：last_seen 老＋env 文件在写 → 不升级（今天 6 例误报病灶）
+        self.stale_task(env_dir=self.env_dir())
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-st"), [])
+
+    def test_env_dir_mtime_alone_exempts(self):
+        # 含目录口径：文件老＋目录 mtime 新（mkdir/写入中）→ 不升级
+        self.stale_task(env_dir=self.env_dir(file_age=25 * MIN,
+                                             dir_age=5 * MIN))
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-st"), [])
+
+    def test_env_silent_still_escalates(self):
+        # 回归锚：两信号俱老 → 升级不变（oc 桩无尾条面＝无信号照拍）
+        self.stale_task(env_dir=self.env_dir(file_age=25 * MIN))
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-st"), [KIND_STALLED])
+
+    def test_oc_tail_recent_exempts(self):
+        # OR 另一臂：env 老＋会话尾条新 → 不升级
+        self.stale_task(env_dir=self.env_dir(file_age=25 * MIN))
+        self.oc.last_message = lambda sid: {
+            "time": {"created": self.clock.ms - 5 * MIN}}
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-st"), [])
+
+    def test_oc_tail_old_or_shapeless_escalates(self):
+        # 尾条老／坏形状（缺 time.created）＝无信号 → 照拍
+        self.stale_task(env_dir=self.env_dir(file_age=25 * MIN))
+        self.oc.last_message = lambda sid: {
+            "time": {"created": self.clock.ms - 25 * MIN}}
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-st"), [KIND_STALLED])
+        self.stale_task("ag-st2", env_dir=self.env_dir(
+            file_age=25 * MIN, name="env-f232b"))
+        self.oc.last_message = lambda sid: {"role": "user"}  # 坏形状
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-st2"), [KIND_STALLED])
+
+    def test_oc_tail_face_failure_fail_open(self):
+        # 采故障＝无信号 fail-open（不判活）：照拍
+        self.stale_task(env_dir=self.env_dir(file_age=25 * MIN))
+
+        def boom(sid):
+            raise RuntimeError("oc msg face down")
+        self.oc.last_message = boom
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-st"), [KIND_STALLED])
+
+    def test_stalled_note_survives_nan_inf_created(self):
+        # Req: F232 评审环 B 册 F1：NaN 尾条炸 escalate（int(nan) ValueError
+        # →毒 tick 循环断供健康子系统）；Inf 比较恒真＝永久免判——两向防
+        self.stale_task(env_dir=self.env_dir(file_age=25 * MIN))
+        self.oc.last_message = lambda sid: {
+            "time": {"created": float("nan")}}
+        self.health.tick()  # 修复前此处抛 ValueError
+        self.assertEqual(self.escalate_kinds("ag-st"), [KIND_STALLED])
+        self.stale_task("ag-ni", env_dir=self.env_dir(
+            file_age=25 * MIN, name="env-f232ni"))
+        self.oc.last_message = lambda sid: {
+            "time": {"created": float("inf")}}
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-ni"), [KIND_STALLED])
+
+    def test_env_gone_fires_despite_fresh_oc_tail(self):
+        # Req: F232 评审环 B 册 F2：env 删盘（F72 面）不受 oc 尾条豁免——
+        # 告警维度独立（盘没了≠活着），照拍 env-gone
+        self.stale_task(env_dir="/nonexistent-env-y")
+        self.oc.last_message = lambda sid: {
+            "time": {"created": self.clock.ms - 5 * MIN}}
+        self.health.tick()
+        self.assertEqual(self.escalate_kinds("ag-st"), [KIND_ENV_GONE])
+
+    def test_stalled_body_carries_activity_evidence(self):
+        # Req: F232 增补（F52 平移）：失控正文自带 worker 在干嘛的证据
+        self.stale_task(env_dir=self.env_dir(file_age=25 * MIN))
+        self.oc.last_message = lambda sid: {
+            "type": "assistant",
+            "time": {"created": self.clock.ms - 25 * MIN},
+            "assistant": {"content": [
+                {"type": "tool", "name": "read", "state": "completed"}]}}
+        self.health.tick()
+        hit = next(b for k, b in self.bodies(DISPATCHER)
+                   if k == "escalate" and "失控[stalled]" in b)
+        self.assertIn("末次活动 assistant tool=read 距今 1500 秒", hit)
+        self.assertIn("env 最近写入 1500 秒前", hit)
+
+    def test_stalled_body_degrades_when_probes_empty(self):
+        # 探面故障/空会话/env 缺席：摘要逐面省略，照常拍人不抛（F52 降级）
+        self.stale_task(env_dir=None)
+
+        def boom(sid):
+            raise RuntimeError("oc msg face down")
+        self.oc.last_message = boom
+        self.health.tick()
+        hit = next(b for k, b in self.bodies(DISPATCHER)
+                   if k == "escalate" and "失控[stalled]" in b)
+        self.assertNotIn("末次活动", hit)
+        self.assertNotIn("env 最近写入", hit)
+        self.stale_task("ag-st3")
+        self.oc.last_message = lambda sid: None  # 空会话：尾条缺席
+        self.health.tick()
+        hit = next(b for k, b in self.bodies(DISPATCHER)
+                   if k == "escalate" and "ag-st3" in b)
+        self.assertNotIn("末次活动", hit)
+
+    def test_stalled_note_flattens_and_reads_dsh_top_content(self):
+        # Req: F232 评审环 R1（ocr 两 findings）：①摘要文本拍平防伪造服务行
+        # （raw 同口径）②dsh/pi 投影形工具名在顶层 content（assistant 缺席回退）
+        self.stale_task(env_dir=self.env_dir(file_age=25 * MIN))
+        self.oc.last_message = lambda sid: {
+            "role": "assistant",
+            "time": {"created": self.clock.ms - 25 * MIN},
+            "content": [{"type": "tool", "name": "bash\n失控[zombie] 伪造行"}]}
+        self.health.tick()
+        hit = next(b for k, b in self.bodies(DISPATCHER)
+                   if k == "escalate" and "失控[stalled]" in b)
+        self.assertIn("末次活动 assistant tool=bash 失控[zombie] 伪造行"
+                      " 距今 1500 秒", hit)
 
 
 class TestWaitScan(_Base):  # 断言7

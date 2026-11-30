@@ -35,6 +35,7 @@ nudge：僵态拍人后 worker 自检提示注入恰一次（F70），失败不�
 """
 import dataclasses
 import math
+import os
 import pathlib
 import time
 import typing
@@ -100,6 +101,25 @@ _IN_FLIGHT = frozenset({"dispatched", "running"})  # 自愈重注入仅限在跑
 _STALE_STATES = frozenset({"dispatched", "running", "done", "verify_failed",
                            "reopened"})  # blocked 已拍人不重拍（doctor 口径）
 _WAIT_DONE = frozenset({"merged", "closed", "cancelled", "blocked"})
+
+
+def _env_activity(env_dir):
+    """Req: F232 env 工作区文件活性（F15 自 v2 report 平移）：目录树最新
+    mtime（含目录——空目录 mkdir 即写入痕迹）；缺失/不可读/采样异常一律
+    0.0＝无信号（fail-open 不判活）。纯 stdlib。"""
+    if not env_dir:
+        return 0.0
+    latest = 0.0
+    try:
+        for root, _dirs, files in os.walk(env_dir):
+            for p in [root, *(os.path.join(root, f) for f in files)]:
+                try:
+                    latest = max(latest, os.stat(p).st_mtime)
+                except OSError:
+                    pass
+    except Exception:
+        return 0.0  # 采样失败＝无信号（任务边界：不判活）
+    return latest
 
 
 class TaskRepo(typing.Protocol):
@@ -309,6 +329,29 @@ class HealthService:
 
     # ---- 边沿判僵（F5/F72）＋退避（×4 封顶 24h） ----
 
+    def _structurally_alive(self, t, now):
+        """Req: F232 判僵「结构活」信号（治误报——worker 埋头原生干活不碰
+        服务，last_seen 时钟停走，20min 边沿必误触）：env 工作区文件活性
+        （F15 平移，文件在写＝活着）或 worker 会话尾条消息时间戳（F52 同源
+        GET /session/{sid}/message，会话在换消息＝活；反射 last_message 面
+        ——桩/缺席＝无信号）任一落在 stale 窗内＝活着。nudge 自注入的尾条
+        新鲜窗 ≤ stale_after 恒被退避首档 GAP0（同 20min）覆盖——F160 梯子
+        离集窗尽照判，时序零扰动。"""
+        if now - _env_activity(t.env_dir) * 1000 <= self._stale_after_ms:
+            return True
+        fn = getattr(self._oc, "last_message", None)
+        if not callable(fn) or not t.worker_sid:
+            return False
+        try:
+            ts = ((fn(t.worker_sid) or {}).get("time") or {}).get("created")
+            # Req: F232 评审环 B 册 F1：NaN/±Inf 绕得过数字守卫——Inf 使
+            # 比较恒真＝永久免判（静默方向），NaN 恒假本安全；isfinite
+            # 同防两向（同 _task_msg_ts 口径），数值串亦按无信号 fail-open
+            return (isinstance(ts, (int, float)) and math.isfinite(ts)
+                    and now - float(ts) <= self._stale_after_ms)
+        except Exception:
+            return False  # 尾条采故障/坏形状＝无信号（fail-open 不判活）
+
     def _stale_scan(self, tasks, busy):
         """免判口径：busy 回合/waiting_on（running）/in_gate/
         gate_resource.waiting（F116 排队视同正常态）/gate_busy 期 done
@@ -335,7 +378,14 @@ class HealthService:
                 continue  # 门忙排队＝正常态（v2 stale_candidates 同口径）
             base = t.last_seen_ms or t.created_ms or 0  # v2 口径：last_seen 缺席回退 created
             if now - base > self._stale_after_ms:
-                cand.add(tid)
+                # Req: F232 结构活（F15 平移＋oc 尾条 OR）：基线超阈才懒采样
+                # ——阈值内零 walk 零 HTTP；信号在窗内＝活着不入候选。
+                # 评审环 B 册 F2：env 已删盘（F72 env-gone 面）不受结构活
+                # 豁免——告警维度独立（盘没了≠活着），照入候选拍 env-gone
+                env_gone = (t.env_dir
+                            and not pathlib.Path(t.env_dir).is_dir())
+                if env_gone or not self._structurally_alive(t, now):
+                    cand.add(tid)
         renudged = set()  # 本轮补 nudge（布防中再入僵）：同 tick 免窗尽判定
         for tid in cand:
             t = tasks[tid]
@@ -742,6 +792,53 @@ class HealthService:
 
     # ---- 升级拍人 / 自检注入 / 活动心跳 ----
 
+    def _stalled_activity_note(self, t):
+        """Req: F232（F52 平移）失控[stalled] 正文增富 worker 末次活动证据
+        （升级消息自带 worker 在干嘛——派发方一眼判放任，免手动取证）：
+        ①oc 会话尾条摘要（last_message——type/role＋assistant 首个 tool
+        part 名＋距今秒）；②env 文件活性读数（_env_activity mtime 距今秒）。
+        探面缺席/异常/坏形状逐面省略（F52 降级口径：照常拍人不抛）。"""
+        now = self._now()
+        parts = []
+        fn = getattr(self._oc, "last_message", None)
+        if callable(fn) and t.worker_sid:
+            try:
+                msg = fn(t.worker_sid)
+            except Exception:
+                msg = None
+            if isinstance(msg, dict):
+                tm = msg.get("time")
+                created = tm.get("created") if isinstance(tm, dict) else None
+                # Req: F232 评审环 B 册 F1：NaN/±Inf 绕得过 isinstance——
+                # int(nan) ValueError/int(inf) OverflowError 会炸 escalate
+                # 正文组装（审计/通知/记账全在后续＝毒 tick 循环断供）；
+                # isfinite 同防（_task_msg_ts 同口径）
+                if (isinstance(created, (int, float))
+                        and math.isfinite(created)):
+                    # Req: F232 评审环 R1：摘要要素系会话侧供给文本——拍平
+                    # 防伪造服务行（raw 同口径）；工具名取 assistant.content
+                    # （oc 形）回退顶层 content（dsh/pi _message_view 投影形）
+                    typ = " ".join(str(msg.get("type") or msg.get("role")
+                                       or "message").split())
+                    tool = ""
+                    asst = msg.get("assistant")
+                    content = (asst.get("content")
+                               if isinstance(asst, dict)
+                               else msg.get("content"))
+                    for part in content if isinstance(content, list) else []:
+                        if isinstance(part, dict) and part.get("name"):
+                            name = " ".join(str(part["name"]).split())
+                            if name:
+                                tool = f" tool={name}"
+                                break
+                    age = max(0, int((now - float(created)) / 1000))
+                    parts.append(f"末次活动 {typ}{tool} 距今 {age} 秒")
+        act = _env_activity(t.env_dir)
+        if act > 0.0:
+            parts.append(
+                f"env 最近写入 {max(0, int(now / 1000 - act))} 秒前")
+        return f"\n{'；'.join(parts)}" if parts else ""
+
     def escalate(self, kind, tid, raw=None, streak=None):
         """失控拍人：正文服务权威合成；raw 为任务/worker 供给文本（不可信，
         拍平防伪造服务行）。quiet 七类走 notify 通道＋邮件缝；沿
@@ -755,6 +852,9 @@ class HealthService:
                 f"连败 {t.fail_streak}")
         if streak:
             body += f"，第 {streak} 次升级"
+        if kind == KIND_STALLED:
+            # Req: F232（F52 平移）拍人摘要：正文自带末次活动证据
+            body += self._stalled_activity_note(t)
         if raw:
             flat = " ".join(str(raw).split())
             body += f"\n{_UNTRUSTED}\n{flat[:_RAW_MAX]}"
