@@ -268,6 +268,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
 - ag-6099ba 并发附牌单飞——cred 拉取在途共享，灭空窗无牌拒（2026-11-05，ag-fc5db0 丢投实证根修） → entries/ag-6099ba.md
+- ag-684ca9 board x cancel 直透 force＋回执带原因——在飞取消失效修复（2026-11-30） → entries/ag-684ca9.md
 - ag-830b1b gate verify 输出管道解码加固——errors=replace（2026-11-02，ag-fa17e4 三轮门崩根因收编） → entries/ag-830b1b.md
 - ag-e96140 gate 分支处理路径解码加固——gitx plumbing/外呼/页面读全量 errors=replace（2026-11-02，ag-fa17e4 第 8 轮门崩续修） → entries/ag-e96140.md
 - ag-fc67bc agorad.env 旋钮缺省层——env>文件>代码默认（收编，2026-11-03，主树累计评审 S-3，a0a8133） → entries/ag-fc67bc.md
