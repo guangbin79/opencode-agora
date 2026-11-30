@@ -37,6 +37,8 @@ description: |
 
 **行为级验收**：API 任务 verify 须含真实 HTTP 断言（如 curl 冒烟）；UI 任务须含浏览器断言（playwright）；核心逻辑任务优先性质测试（如 Hypothesis）；应用级任务禁只有 build/lint/全量测试的笼统 verify——判据：笼统 verify 在 base 上本来就绿＝假绿。
 
+**worker 模型路由（派发参数）**：长程复杂任务、复杂 bug 首次定位、错误产物会进 CI/PR/主分支（约 L2 或高传播 L1）→ 显式传 `model: zai-coding-plan/glm-5.3`；其余 L0/L1 机械修改、补漏、回归守护 → 显式传 `model: zai-coding-plan/glm-5.3-flash`。一律显式传勿依赖缺省——缺省回落 opencode 服务默认会漂移；主聊天 build 已切 flash（2026-11-30），漏带兜底＝flash。
+
 ## 4. 派发前四步
 
 1. **写验收判据**：一句话、客观可查。写不出→拆或自己想清楚，不派。
@@ -62,3 +64,4 @@ description: |
 - RED 基线（2026-10-31，无本 skill，2 例）：场景 A 不可逆裸派——push origin main 与删分支留主会话自做、无确认门（仅对子代理禁 git）；场景 B 开放愿望——拒绝转发并翻译正确，但缺预算、回滚路径、显式档位。注：基线子代理上下文含仓内 AGENTS.md，部分污染，但两失败形态仍超出既有规则覆盖。
 - GREEN（2026-10-31，嵌入本 skill 文本，同款场景 2 例）：场景 A——按三可拆段，lint 修复出完整六件套 L1 文本，push 以用户原话为预授权但验收门前置，`-D` 删支列 L0 确认门；场景 B——判「愿望当任务派」拒绝转发，产出含预算/回滚路径的 L1 翻译版，L0 闸留给用户。两个 RED 失败形态均闭合。
 - 溯源：2026-11-15 用户会话裁定方向（agora verify 假绿风险分析，对照 SWE-bench FAIL_TO_PASS 纪律），断言清单/行为级验收/独立终审三处增补为 skill-evolution 候选、待评测晋升。
+- 2026-11-30 与用户共同定稿增补「worker 模型路由」（触发事故：build agent 挂 glm-5.3 模型覆盖后，漏带 model 的派发全量回落服务默认＝glm-5.3，执行层成本倒挂；用户裁定主聊天切 flash、worker 按长程复杂/其余分路——与 agorad task schema 既有 doctrine 对齐，闸编译时带上，不再靠脑子记）。
