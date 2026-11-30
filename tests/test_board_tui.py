@@ -106,6 +106,7 @@ class TestBuildRows(unittest.TestCase):
         b = board_tui._bucket
         self.assertEqual(b({"state": "blocked", "delivery": {
             "status": "failed"}}), "失败")
+        self.assertEqual(b({"state": "blocked"}), "阻塞")  # 无 delivery 键
         self.assertEqual([b({"state": s, "delivery": None})
                           for s in ("blocked", "merged", "cancelled",
                                     "running")],
