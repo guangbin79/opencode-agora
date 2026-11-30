@@ -1070,6 +1070,9 @@ class TestTryCancel(unittest.TestCase):
             self.assertEqual(
                 try_cancel("b", "t", "t1"),
                 "cancel t1: 拒 worker_busy（携 force:true 重试）")
+        with unittest.mock.patch("board_tui._call",
+                                 return_value={"cancelled": 0}):
+            self.assertEqual(try_cancel("b", "t", "t1"), "cancel t1: 拒 noop")
         with unittest.mock.patch("board_tui._call", side_effect=OSError("boom")):
             self.assertIn("cancel failed: ", try_cancel("b", "t", "t1"))
 

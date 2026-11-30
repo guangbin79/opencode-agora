@@ -511,7 +511,11 @@ def try_cancel(base, token, task):
         r = _call(base, token, "/task_cancel", {"task": task, "force": True})
         if r.get("cancelled"):
             return f"cancel {task}: cancelled={r.get('cancelled')}"
-        return f"cancel {task}: 拒 {r.get('reason', '')}（{r.get('hint', '')}）"
+        # 无 reason 即 noop 竞态（已冻结）；hint 缺省不渲染悬空括号
+        reason = r.get("reason") or "noop"
+        hint = r.get("hint")
+        return (f"cancel {task}: 拒 {reason}（{hint}）" if hint
+                else f"cancel {task}: 拒 {reason}")
     except Exception as e:
         return f"cancel failed: {e}"
 
