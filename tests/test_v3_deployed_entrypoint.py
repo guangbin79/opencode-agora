@@ -46,6 +46,9 @@ def _stub_bin(base):
         p = b / name
         p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         p.chmod(0o755)
+    # systemctl 桩恒失败＝sandbox 声明 systemd 不可用（ag-3ee03d）→ install 走 legacy 直 spawn
+    (b / "systemctl").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (b / "systemctl").chmod(0o755)
     return str(b)
 
 

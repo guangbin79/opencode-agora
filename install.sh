@@ -168,6 +168,34 @@ cat > "$AGORA_HOME/.agora/env" <<EOF
 # AGORA_OC_URL=$OC_URL
 EOF
 
+# ---- 5b) systemd 用户单元（ag-3ee03d，判例 108 开机竞态）：service 不入自启（disable），serve 落 service.json → path 触发拉起（PathExists 兼既有文件），不起则 agorad 不存在；service 已存在不覆盖（手改守卫），path 同值覆写＝幂等 ----
+if command -v systemctl >/dev/null 2>&1; then
+  ! printf '%s\n' "$AGORA_HOME" "$(command -v python3)" | grep -q "[\\\"'\$\`%[:space:]]" || fail "AGORA_HOME/解释器路径含引号元字符/空白——systemd 单元 sh 载荷不可安全内插（ag-3ee03d）"
+  mkdir -p "$HOME/.config/systemd/user"
+  [ -e "$HOME/.config/systemd/user/agorad.service" ] || cat > "$HOME/.config/systemd/user/agorad.service" <<EOF
+[Unit]
+Wants=network-online.target
+After=network-online.target
+[Service]
+ExecStart=/bin/sh -c 'umask 077; exec $(command -v python3) "$AGORA_HOME/.agora/agorad/main.py" 2>&1 | sed -u "/^AGORA_ROOT_TOKEN: /d" >>"$AGORA_HOME/.agora/install-agorad.log"'
+Restart=always
+RestartSec=5
+EOF
+  cat > "$HOME/.config/systemd/user/agorad.path" <<'EOF'
+[Unit]
+[Path]
+PathExists=%h/.local/state/opencode/service.json
+PathModified=%h/.local/state/opencode/service.json
+Unit=agorad.service
+[Install]
+WantedBy=default.target
+EOF
+  if systemctl --user daemon-reload >/dev/null 2>&1; then
+    systemctl --user disable agorad >/dev/null 2>&1 || true  # 开机自启退位（幂等；总线不可用整段静默跳过走 legacy）
+    systemctl --user enable --now agorad.path >/dev/null 2>&1 || true
+  fi
+fi
+
 # ---- 6) root 牌接管 ----
 agorad_alive() {  # service.json port 可连＝在运行（任意应答含 401 同义）
   python3 - "$SERVICE_JSON" <<'PY'
@@ -182,6 +210,8 @@ PY
 
 if agorad_alive; then
   echo "install: agorad 已在运行——复用既有实例与 root.token"
+elif systemctl --user is-enabled --quiet agorad.path >/dev/null 2>&1; then
+  echo "install: agorad 未在运行——opencode serve 落 service.json 后由 agorad.path 拉起（serve 不起则 agorad 不存在；root 牌由 daemon 首启自落）"
 else
   LOG="$AD_LOG"  # 稳定日志（gt-e38e41）：不随 install 清理，拉起/死因可后验
   [ -f "$LOG" ] && mv -f "$LOG" "$LOG.1"  # 上一轮留档一轮
@@ -216,6 +246,9 @@ else
   # root.token（牌持久化，重启不换）
   [ -s "$ROOT_TOKEN" ] || fail "root.token 未落（v3 authsvc 应于 start 落牌）——异常态，请清 $AGORA_HOME 后重装"
 fi
+
+for _ in {1..50}; do agorad_alive && break; sleep 0.1; done  # 复查存活（ag-3ee03d）：path 触发异步，有界等待 5s 后照常接管冒烟；serve 不起则照选定语义跳过
+if agorad_alive; then
 [ -s "$ROOT_TOKEN" ] || fail "root.token 缺失（运行中实例无牌可接管）"
 
 # ---- 7) 冒烟：持 root 牌 /health 只读可达（不碰 enforce——复用既有实例的更新场景
@@ -236,6 +269,9 @@ with urllib.request.urlopen(req, timeout=10) as r:
     d = json.loads(r.read() or b"{}")
 assert d.get("ok"), f"冒烟失败: {d}"
 PY
+elif [ -n "$AD_PID" ]; then
+  fail "install: agorad ready 后复查窗内死亡——legacy 拉起失败（日志 $LOG 留痕）"  # 恢复基线响亮失败（B 册 W1）：legacy 无重启机制，静默 0 即假成功
+fi
 
 # ---- 8) 停（只停本脚本拉起的实例）----
 if [ -n "$AD_PID" ]; then
