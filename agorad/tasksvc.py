@@ -872,12 +872,16 @@ class TaskService:
             self._harvest_worker(tid, task.worker_sid, task.harness, sid,
                                  "tasksvc:settle_cancel")
         # Req: F235 取消保底：done commit 先落 rescue ref 再回收 env
-        # （best-effort 不阻断取消——ag-f9fa17 env 回收连带丢件判例）
-        if task.commit and self._gitx.rescue_ref(task.project_dir, task.commit, tid):
-            with self._store.uow():
-                self._store.append_event(self._ev(
-                    self._now(), sid, "rescue_ref", tid,
-                    {"note": f"refs/agora/rescue/{tid}={task.commit}"}))
+        # （best-effort 不阻断取消——ag-f9fa17 env 回收连带丢件判例；
+        # 审计行同 _reclaim_env 观测面口径——病不断取消链）
+        try:
+            if task.commit and self._gitx.rescue_ref(task.project_dir, task.commit, tid):
+                with self._store.uow():
+                    self._store.append_event(self._ev(
+                        self._now(), sid, "rescue_ref", tid,
+                        {"note": f"refs/agora/rescue/{tid}={task.commit}"}))
+        except Exception:
+            pass  # 尽力而为（观测面病不断主流程——_reclaim_env 同口径）
         self._reclaim_env(tid, task.env_dir, sid, "tasksvc:settle_cancel")  # Req: ag-0e6ca3
         return True
 

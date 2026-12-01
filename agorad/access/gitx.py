@@ -328,8 +328,11 @@ class Gitx:
         判例）。best-effort：project_dir/sha 缺席或 git 失败返回 None 不抛。"""
         if not project_dir or not sha:
             return None
-        r = self._git(["update-ref", f"refs/agora/rescue/{tid}", str(sha)],
-                      cwd=project_dir, check=False)
+        try:
+            r = self._git(["update-ref", f"refs/agora/rescue/{tid}", str(sha)],
+                          cwd=project_dir, check=False)
+        except (OSError, RuntimeError):  # Popen 病（cwd/git 缺席）守不抛契约
+            return None
         return f"refs/agora/rescue/{tid}" if r.returncode == 0 else None
 
     def _unregister_worktree(self, main: Path, wt: Path) -> None:  # Req: F96
