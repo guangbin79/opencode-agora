@@ -27,6 +27,7 @@
   随本单翻转）。
 """
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -1079,17 +1080,33 @@ class TestAutoApprove(_F236):  # Req: F236 断言 A——untracked-rm 机械豁�
             ["rm", "x"], tool="shell_shell_execute"))["status"], "pending")
 
     def test_review_bypass_shapes_goes_human(self):
-        # Req: F236 复审环 C 册 6 findings 回归锚——构造绕过面一律转人审
-        self.seed_task(env_dir=self.mk_env())
-        for cmd in ("rm junk & git reset --hard",  # 单 & 截段逃逸
-                    "rm -rf$(touch /tmp/x) build",  # 旗标内命令替换
-                    'AGORA_APPROVAL="$(bash /tmp/x)" git status',  # 赋值剥除伪装
-                    "rm junk <(id>/tmp/x)",  # 进程替换
-                    "rm {docs/reqs,junk}",  # 花括号展开（tracked 误判 untracked）
-                    "git --foo=<(id>/tmp/x) status",  # git 旗标替换
-                    "rm -rf .git", "rm sub/.git"):  # .git 永不入 index
-            self.assertEqual(self.req(spec=self.spec(cmd))["status"],
-                             "pending", cmd)
+        # Req: F236 复审环 C 册 6 findings＋B1 回归锚——构造绕过面一律转人审
+        env = self.mk_env()
+        for i, cmd in enumerate((
+                "rm junk & git reset --hard",  # 单 & 截段逃逸
+                "rm -rf$(touch /tmp/x) build",  # 旗标内命令替换
+                'AGORA_APPROVAL="$(bash /tmp/x)" git status',  # 赋值剥除伪装
+                "rm junk <(id>/tmp/x)",  # 进程替换
+                "rm {docs/reqs,junk}",  # 花括号展开（tracked 误判 untracked）
+                "git --foo=<(id>/tmp/x) status",  # git 旗标替换
+                "rm -rf .git", "rm sub/.git",  # .git 永不入 index
+                "git show --output=docs/x.md HEAD")):  # B1：带值旗标写面
+            tid = f"ag-bp{i:02d}"  # 逐命令新任务＋deny 结案——绕过 pending 上限
+            self.seed_task(tid, env_dir=env)
+            r = self.req(tid=tid, spec=self.spec(cmd))
+            self.assertEqual(r["status"], "pending", cmd)
+            self.reply(r["approval"], "reject")  # 结案防 pending 上限外溢
+
+    def test_symlink_escape_goes_human(self):
+        # Req: F236 复审 B2——untracked symlink 穿逃 env 的 rm 目标转人审
+        env = self.mk_env()
+        outside = tempfile.mkdtemp(prefix="agora-f236-out-")
+        self.addCleanup(shutil.rmtree, outside, True)
+        open(outside + "/victim.log", "w").write("x")
+        os.symlink(outside, env + "/latest")
+        self.seed_task(env_dir=env)
+        self.assertEqual(self.req(spec=self.spec(
+            "rm -f latest/victim.log"))["status"], "pending")
 
     def test_judge_sick_fails_open_to_human(self):
         self.seed_task()  # env_dir 缺失

@@ -59,6 +59,10 @@ def untracked_seg_ok(env_dir, seg):
                 return False  # 展开/通配/绝对路径/越界——转人审
             if ".git" in re.split(r"/+", t):
                 return False  # F236 复审：.git 永不入 index，ls-files 判不出 tracked——转人审
+            real = os.path.realpath(os.path.join(env_dir, t))
+            if not (real == os.path.realpath(env_dir)
+                    or real.startswith(os.path.realpath(env_dir) + os.sep)):
+                return False  # F236 复审 B2：untracked symlink 穿逃 env——转人审
             r = subprocess.run(
                 ["git", "-C", env_dir, "ls-files", "--error-unmatch",
                  "--", t], capture_output=True, timeout=10)
@@ -72,6 +76,8 @@ def untracked_seg_ok(env_dir, seg):
         rest = toks[1:]
         while rest and rest[0].startswith("-"):
             rest = rest[1:]
+        if any("=" in t for t in toks[1:]):
+            return False  # F236 复审 B1：--output=<file> 等带值旗标有写面——转人审
         return (bool(rest) and rest[0] in _GIT_RO_SUBS
                 and not any(ch in t for t in rest for ch in _SEG_SUBST))
     if toks[0] in _SEG_RO_HEADS:
