@@ -1,7 +1,7 @@
 # Session lifecycle（会话生命周期：判僵三级分诊＋世代追踪＋陈旧 env 反噬族）
 
 > Last updated: 2026-11-30
-> 弧线归档（Req: F233，ag-510835）：2026-11-29/30 两天实战——从一次 opencode 服务重启长出的完整能力弧，F223/F230/F231/F232 四单全 merged。素材真源＝plaza `wiki/orch/dogfood-v3git-2026-11-29.md`（下称「狗粮页」）＋`./docs/reqs/entries/{F223,F230,F231,F232}.md`＋四张任务页（plaza view/tasks/{ag-863f85,ag-f2146f,ag-7ecd68,ag-ba7c22}）＋plaza state/messages。「」内文字为素材逐字引用，引文后括注来源；历史叙述照抄不演绎。实现层坑位（oc 适配器世代误杀闸/GAP0 覆盖论证/容器名探针）见 [multi-harness](multi-harness.md)，本页只管生命周期弧线机制。
+> 弧线归档（Req: F233，ag-510835）：2026-11-29/30 两天实战——从一次 opencode 服务重启长出的完整能力弧，F223/F230/F231/F232 四单全 merged。素材真源＝plaza `wiki/orch/dogfood-v3git-2026-11-29.md`（下称「狗粮页」）＋`./docs/reqs/entries/{F223,F230,F231,F232}.md`＋四张任务页（plaza view/tasks/{ag-863f85,ag-f2146f,ag-7ecd68,ag-ba7c22}）＋plaza state/messages。「」内文字为素材逐字引用，引文后括注来源；历史叙述照抄不演绎。实现层坑位（oc 适配器世代误杀闸/GAP0 覆盖论证/容器名探针）见 [multi-harness](multi-harness.md)，本页只管生命周期弧线机制。装机/启动模型侧（agorad systemd 双单元/守卫幂等）见 [installer](installer.md)。
 
 ## 一、机制层（判据直可复用）
 

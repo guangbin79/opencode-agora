@@ -41,3 +41,7 @@
 ## [2026-11-30] ingest | ag-419ad3
 - 关键模式新增「聚合计数与逐条过滤必须同源单点」：board_tui 失败桶口径漂移修复（272cdb9）提炼——计数/过滤双路径改口径必两侧同 diff，探针须 base 红判别
 - Types: Bug/Strategy
+
+## [2026-12-01] ingest | installer
+- installer 知识页新建（ag-3ee03d 沉淀，18e7e63）：agorad 生命周期 v2（service 不入自启＋path 监听 service.json 拉起）、守卫三则（service 不覆盖/agorad.env 旋钮模板不覆盖〔承袭 a0a8133〕/二装幂等）、bash 套件复合断言 grep 结构锚判别力、F218 legacy 分支保留裁定；index 模块行登记＋session-lifecycle See also
+- Types: Decision/Strategy
