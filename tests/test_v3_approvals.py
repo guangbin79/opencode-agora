@@ -1078,6 +1078,19 @@ class TestAutoApprove(_F236):  # Req: F236 断言 A——untracked-rm 机械豁�
         self.assertEqual(self.req(spec=self.spec(
             ["rm", "x"], tool="shell_shell_execute"))["status"], "pending")
 
+    def test_review_bypass_shapes_goes_human(self):
+        # Req: F236 复审环 C 册 6 findings 回归锚——构造绕过面一律转人审
+        self.seed_task(env_dir=self.mk_env())
+        for cmd in ("rm junk & git reset --hard",  # 单 & 截段逃逸
+                    "rm -rf$(touch /tmp/x) build",  # 旗标内命令替换
+                    'AGORA_APPROVAL="$(bash /tmp/x)" git status',  # 赋值剥除伪装
+                    "rm junk <(id>/tmp/x)",  # 进程替换
+                    "rm {docs/reqs,junk}",  # 花括号展开（tracked 误判 untracked）
+                    "git --foo=<(id>/tmp/x) status",  # git 旗标替换
+                    "rm -rf .git", "rm sub/.git"):  # .git 永不入 index
+            self.assertEqual(self.req(spec=self.spec(cmd))["status"],
+                             "pending", cmd)
+
     def test_judge_sick_fails_open_to_human(self):
         self.seed_task()  # env_dir 缺失
         self.assertEqual(self.req(spec=self.spec("rm junk"))["status"],

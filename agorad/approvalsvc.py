@@ -83,6 +83,7 @@ _AUTO_TOOLS = frozenset({"bash", "shell_shell_execute"})
 # 插件门只发原 spec，跨语言漂移面为零） ----
 
 _SPEC_ENV = "AGORA_APPROVAL"   # bash 命令前缀形态的批准引用（core/danger.ts 同名镜像）
+_AUTO_SUBST = "$`()<>{}\\"  # F236 复审：展开/重定向语法全命令禁质——判定面不可静态证，转人审
 
 
 def _valid_spec(spec):
@@ -329,8 +330,11 @@ class ApprovalService:
             cmd = spec["input"].get("command")
             if not isinstance(cmd, str) or not cmd.strip():
                 return False  # argv 形/空串——转人审
+            if any(ch in cmd for ch in _AUTO_SUBST):
+                return False  # F236 复审：$( `<>(){} 等——剥除/旗标/目标三路
+                # 都可能藏展开语义，判定面不可静态证，转人审
             return all(self._seg_ok(env_dir, seg) for seg in re.split(
-                r"\n|&&|\|\||;|\|", _strip_approval_env(cmd)))
+                r"\n|&&|\|\||;|\||&", _strip_approval_env(cmd)))
         except Exception:
             return False  # env 缺/git 病/缝未接线——从人工
 

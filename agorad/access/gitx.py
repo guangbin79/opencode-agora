@@ -57,6 +57,8 @@ def untracked_seg_ok(env_dir, seg):
             if (any(ch in t for ch in _RM_BAD)
                     or t.startswith("/") or ".." in t):
                 return False  # 展开/通配/绝对路径/越界——转人审
+            if ".git" in re.split(r"/+", t):
+                return False  # F236 复审：.git 永不入 index，ls-files 判不出 tracked——转人审
             r = subprocess.run(
                 ["git", "-C", env_dir, "ls-files", "--error-unmatch",
                  "--", t], capture_output=True, timeout=10)
