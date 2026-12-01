@@ -707,6 +707,19 @@ class TestPhantomGuard(_Base):  # 断言5
                          ("reopened", 0, "pending"))
         self.assertNotIn("phantom_merge_blocked", self.events(tid))
 
+    def test_accept_probe_sick_audits_note(self):  # Req: F238 探针病带痕
+        # vacuous 探针病照受理（F69 谓词病带痕放行），事件 note 前台可诊断
+        tid = self.seed("ag-g7", state="running")
+        self.set_anchor(tid)
+
+        def sick(repo, commit, branch=None):
+            raise RuntimeError("porcelain down")
+        self.gitx.contains = sick
+        self.assertEqual(self.gate.accept_done(tid, WORKER, C), "accepted")
+        (ev,) = [e for e in self.storage.events_for_task(tid)
+                 if e.event == "zero_commit_probe_failed"]
+        self.assertIn("porcelain down", (ev.detail or {}).get("note", ""))
+
     def test_external_landed_locally_still_hands_off(self):
         # external 权威在外部派发方——本地支已含 commit 也不走 landed 直收
         tid = self.seed("ag-g5", delivery="external")

@@ -652,7 +652,9 @@ class V3Stack:
                     else MessageFileExporter(self.home))
         self.messaging = MessagingService(
             repo, face, home=self.home, clock=self.clock, injector=injector,
-            exporter=exporter, mailer=emailer)  # Req: F207 (F63) 终态邮件缝
+            exporter=exporter, mailer=emailer,  # Req: F207 (F63) 终态邮件缝
+            abnormal_only=(os.environ.get("AGORA_MAIL_TERMINAL", "")
+                           == "abnormal"))  # Req: F237 分级旋钮：未知值 fail-open＝all
         self.auth = AuthService(repo, home=self.home, clock=self.clock,
                                 oc=face)
         self.timers = TimerService(repo, self.messaging, clock=self.clock,

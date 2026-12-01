@@ -124,7 +124,8 @@ class MessagingService:
 
     def __init__(self, store: MessageStore, oc: OpencodeClient, *, home="",
                  policy=None, clock=None, injector=None,
-                 exporter: MessageExporter | None = None, mailer=None):
+                 exporter: MessageExporter | None = None, mailer=None,
+                 abnormal_only=False):  # Req: F237 终态邮件分级旋钮
         self._store = store
         self._oc = oc
         self._home = str(home)
@@ -133,6 +134,7 @@ class MessagingService:
         self._injector = injector  # tests.v3_harness.FaultInjector（failpoint dispatch）
         self._exporter = exporter
         self._mailer = mailer  # Req: F207 (F63) 终态邮件外呼缝：(tid, body) -> bool|None（None＝不启用）
+        self._abnormal_only = abnormal_only  # Req: F237：True＝仅异常终态（blocked/cancelled）发信
         self._mailed = {}  # F63：tid -> merged 发信 clock 时点（60s 窗去重，内存态）
         self._mailed_keys = set()  # F63：(tid, to, updated_ms) 重放去重（内存态可丢）
         self._digest = {}  # (to_sid, task_id) -> [(mid, ts_ms, body_str)]，内存态可丢
@@ -222,6 +224,8 @@ class MessagingService:
         重启即失；UoW 禁外呼故缝位与 v2 同形），需 durable mail outbox 再升级"""
         if self._mailer is None or to not in TERMINAL_MAIL:
             return
+        if self._abnormal_only and to in ("merged", "closed"):
+            return  # Req: F237 分级：正常终态静默（不发不占窗），异常终态照发
         try:
             key = (tid, to, task.updated_ms)
             if key in self._mailed_keys:

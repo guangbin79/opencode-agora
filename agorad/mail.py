@@ -49,14 +49,16 @@ def send_email(home, repo, tid, body_text, runner=None):
         return False  # 未配置＝零行为（F5 opt-in 口径），如实报未发
     try:
         (runner or _mail_runner)(shlex.split(command), body_text)
-        event = "email_sent"
-    except Exception:
+        event, detail = "email_sent", {"to": to}
+    except Exception as e:  # Req: F238 诊断留痕：stderr 优先（缺席回退消息）
         event = "email_failed"
+        detail = {"to": to,
+                  "error": str(getattr(e, "stderr", None) or e)[:200]}
     try:
         with repo.uow():
             repo.append_event(Event(
                 seq=0, ts_ms=epoch_ms(time.time()), actor="health",
-                event=event, task=tid, detail={"to": to}))
+                event=event, task=tid, detail=detail))
     except Exception:
         pass  # 审计尽力而为（F54 口径）：外呼结果已定，败不重试不抛
     return event == "email_sent"

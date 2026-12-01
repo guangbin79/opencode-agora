@@ -18,7 +18,10 @@ TestHumanMail；test_notification_refs.py 全部（A/A2/A3/C/D/E/F＋触发
 （push 提醒归 F110 unpublished 升级承担，见 docs/reqs/entries/F207.md）。
 """
 import json
+import os
+import subprocess
 import unittest
+from unittest import mock
 
 from agorad import compose, domain
 from agorad.mail import human_mail, send_email
@@ -183,6 +186,60 @@ class TestSendEmail(_Base):
                                     self.TID, "x", runner=boom))
         self.assertEqual([e.event for e in self._email_events()],
                          ["email_failed"])  # 败不抛：调用方按 False 处置
+
+    def test_failure_stderr_traced(self):  # Req: F238 失败诊断留痕
+        self._wire_email()
+
+        def boom(cmd, inp):
+            e = subprocess.CalledProcessError(1, ["mail-send", "ops"])
+            e.stderr = "sendmail: recipient rejected"
+            raise e
+        self.assertFalse(send_email(str(self.home.path), self.storage,
+                                    self.TID, "x", runner=boom))
+        (ev,) = self._email_events()
+        self.assertIn("recipient rejected", ev.detail.get("error", ""))
+
+    def test_failure_message_fallback_and_cap(self):  # Req: F238
+        self._wire_email()
+
+        def boom(cmd, inp):
+            raise RuntimeError("mail down: SMTP 550 " + "y" * 300)
+        self.assertFalse(send_email(str(self.home.path), self.storage,
+                                    self.TID, "x", runner=boom))
+        (ev,) = self._email_events()
+        err = ev.detail.get("error", "")
+        self.assertIn("SMTP 550", err)
+        self.assertLessEqual(len(err), 200)  # 截前 200 字防审计行膨胀
+
+
+class TestTerminalMailGrading(_Base):
+    """Req: F237 终态邮件分级旋钮：abnormal_only=True 时 merged/closed 不发
+    不占窗、blocked/cancelled 照发；缺省 all 行为零变化（60s 窗语义不动，
+    锚在 TestTerminalMail）。未知值＝all 属 compose 装配映射，锚在
+    TestComposeOptIn。"""
+
+    def _svc_grade(self):
+        return MessagingService(
+            self.storage, self.oc, home=str(self.home.path),
+            clock=self.clock, exporter=_FileExporter(self.home.path),
+            mailer=self._mailer(), abnormal_only=True)
+
+    def test_abnormal_only_skips_merged_and_closed(self):
+        svc = self._svc_grade()
+        svc.mail_transition(self.TID, "merged", "x", self._task())
+        svc.mail_transition(self.TID, "closed", "y", self._task())
+        self.assertEqual(self.mailed, [])  # 正常终态静默：不发不占窗
+
+    def test_abnormal_only_sends_blocked_and_cancelled(self):
+        svc = self._svc_grade()
+        svc.mail_transition(self.TID, "blocked", "x", self._task())
+        svc.mail_transition(self.TID, "cancelled", "y", self._task())
+        self.assertEqual([t for t, _ in self.mailed], [self.TID, self.TID])
+
+    def test_default_all_keeps_merged_mail(self):
+        self._svc().mail_transition(
+            self.TID, "merged", "x", self._task())  # 缺省零变化
+        self.assertEqual(len(self.mailed), 1)
 
 
 class TestTerminalMail(_Base):
@@ -560,6 +617,32 @@ class TestComposeOptIn(unittest.TestCase):
                           if e.event.startswith("email")], [])
         (m,) = stack.storage.messages_for_sid("ses-d1")
         self.assertEqual(m.kind, "result")  # 会话行不受影响
+
+    def _wire_email(self):
+        (self.home.path / ".agora" / "email.json").write_text(
+            json.dumps({"to": "ops@example.com", "command": "cat"}),
+            encoding="utf-8")
+
+    def test_env_abnormal_suppresses_terminal_mail(self):  # Req: F237
+        self._wire_email()
+        with mock.patch.dict(os.environ,
+                             {"AGORA_MAIL_TERMINAL": "abnormal"}):
+            stack = self._stack()  # 装配点读 env；close 归 addCleanup
+        stack.tasks.transition(self.TID, "merged")
+        self.assertEqual([e for e in stack.storage.events_for_task(self.TID)
+                          if e.event.startswith("email")], [])  # 正常终态静默
+        (m,) = stack.storage.messages_for_sid("ses-d1")
+        self.assertEqual(m.kind, "result")  # 会话行不受分级影响
+
+    def test_env_unknown_value_falls_open_to_all(self):  # Req: F237
+        self._wire_email()
+        with mock.patch.dict(os.environ, {"AGORA_MAIL_TERMINAL": "loud"}):
+            stack = self._stack()
+        stack.tasks.transition(self.TID, "merged")
+        evs = [e for e in stack.storage.events_for_task(self.TID)
+               if e.event.startswith("email")]
+        self.assertEqual([(e.event, e.detail.get("to")) for e in evs],
+                         [("email_sent", "ops@example.com")])  # 未知值＝all 照发
 
 
 if __name__ == "__main__":

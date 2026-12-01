@@ -464,8 +464,8 @@ class GateVerifyService:
                                          "评审环后重新 post(done, commit)")
         try:  # F69 vacuous 探针（谓词病带痕放行——拒收须正据）
             vacuous = self._gitx.contains(t.project_dir, c, t.target_branch)
-        except RuntimeError:
-            self._audit(tid, "zero_commit_probe_failed")
+        except RuntimeError as e:  # Req: F238 带痕：note＝异常串前台可诊断
+            self._audit(tid, "zero_commit_probe_failed", note=str(e)[:200])
             vacuous = False
         if vacuous and not self._vacuous_delivered(t, c):
             return self._deny_anchor(tid, "vacuous-done", f"任务 {tid} 零提交"
@@ -556,8 +556,9 @@ class GateVerifyService:
             if prev and self._gitx.contains(t.project_dir, prev,
                                             t.target_branch):
                 return True  # 前次受理留痕已在目标支（reopen 期间人工合入）
-        except RuntimeError:
-            self._audit(t.id, "zero_commit_probe_failed")
+        except RuntimeError as e:
+            self._audit(t.id, "zero_commit_probe_failed",  # Req: F238 带痕
+                        note=str(e)[:200])
         return False
 
     def zero_commit(self, tid):  # Req: F174
@@ -572,8 +573,9 @@ class GateVerifyService:
             head = self._gitx.head(t.env_dir)
             vacuous = self._gitx.contains(t.project_dir, head,
                                           t.target_branch)
-        except RuntimeError:
-            self._audit(tid, "zero_commit_probe_failed")
+        except RuntimeError as e:
+            self._audit(tid, "zero_commit_probe_failed",  # Req: F238 带痕
+                        note=str(e)[:200])
             return False
         return vacuous and not self._vacuous_delivered(t, head)
 
