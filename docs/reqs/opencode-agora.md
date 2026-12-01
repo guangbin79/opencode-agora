@@ -267,6 +267,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F233 知识 ingest：会话生命周期弧线归档（2026-11-30，ag-510835） → entries/F233.md
 - F234 boot done 协议前置——交付协议行随 boot 下发（2026-12-01，ag-4831b1） → entries/F234.md
 - F235 取消 rescue ref 保底——done commit 先锚定再回收 env（2026-12-01，ag-4831b1） → entries/F235.md
+- F236 审批无人值守双修——untracked-rm 自动批准＋审批即时/过期邮件（2026-12-01，ag-7a44af） → entries/F236.md
 - F237 终态邮件分级旋钮——AGORA_MAIL_TERMINAL＝abnormal 降噪（2026-12-01，ag-53b929） → entries/F237.md
 - F238 失败诊断留痕——email_failed detail.error＋zero_commit_probe_failed note（2026-12-01，ag-53b929） → entries/F238.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
