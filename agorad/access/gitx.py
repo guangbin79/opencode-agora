@@ -8,6 +8,7 @@
 import os
 import secrets
 import re
+import shlex
 import string
 import shutil
 import signal
@@ -28,6 +29,52 @@ _RMT_WAIT = 0.5
 # 出产物）落此路由。
 _UNTRACKED_COLLIDE = re.compile(
     r"untracked working tree files would be overwritten", re.IGNORECASE)
+
+
+# Req: F236 untracked-rm 机械豁免段判定（approvalsvc 构造注入消费——§4
+# 守卫：v3 应用层零 git 子进程自起，git 面归 access；不可判定一律 False）
+
+_SEG_RO_HEADS = frozenset({
+    "echo", "ls", "test", "await", "[", "true", "stat", "pwd", "wc",
+    "cat", "head", "tail"})  # 只读段首白名单（git 段另按只读子命令判）
+_GIT_RO_SUBS = frozenset({
+    "status", "log", "diff", "show", "check-ignore", "ls-files"})
+_SEG_SUBST = "$`()<>{"  # 命令替换/重定向——读段禁质（执行面语义不可静态判）
+_RM_BAD = "$`*?[~'\""  # rm 目标危险形态：展开/通配/越界/引号
+
+
+def untracked_seg_ok(env_dir, seg):
+    """单段判定：只读段直过；git 段限只读子命令；rm 段目标须全 untracked
+    （ls-files --error-unmatch 失败＝安全）；其余段首转人审。"""
+    toks = shlex.split(seg)  # posix＋whitespace_split：引号＝shell 语法非字面
+    if not toks:
+        return True  # 空段（分隔符连打）＝零语义
+    if toks[0] == "rm":
+        targets = [t for t in toks[1:] if not t.startswith("-")]
+        if not targets:
+            return False  # 无目标不可判定——从人工
+        for t in targets:
+            if (any(ch in t for ch in _RM_BAD)
+                    or t.startswith("/") or ".." in t):
+                return False  # 展开/通配/绝对路径/越界——转人审
+            r = subprocess.run(
+                ["git", "-C", env_dir, "ls-files", "--error-unmatch",
+                 "--", t], capture_output=True, timeout=10)
+            if r.returncode == 0:
+                return False  # tracked——转人审（豁免只放 untracked）
+            if r.returncode != 1:
+                raise RuntimeError(  # git 病（rc=128 等）——外层 fail-open
+                    f"git ls-files rc={r.returncode}")
+        return True
+    if toks[0] == "git":
+        rest = toks[1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+        return (bool(rest) and rest[0] in _GIT_RO_SUBS
+                and not any(ch in t for t in rest for ch in _SEG_SUBST))
+    if toks[0] in _SEG_RO_HEADS:
+        return not any(ch in t for t in toks for ch in _SEG_SUBST)
+    return False  # 白名单外段首——转人审
 
 
 class DirtyWorktree(RuntimeError):

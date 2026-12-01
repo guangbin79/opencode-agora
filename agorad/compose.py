@@ -41,6 +41,7 @@ import time
 
 from agorad.access import anchors
 from agorad.access.dsh import Dsh, HarnessRouter  # Req: F184
+from agorad.access.gitx import untracked_seg_ok  # Req: F236 段判定（git 子进程面归 access——v3 应用层零 git 子进程自起）
 from agorad.access.gate_resources import GateResources  # Req: F206 F116
 from agorad.access.pi import Pi  # Req: F191
 from agorad.approvalsvc import ApprovalService  # Req: F210
@@ -662,7 +663,9 @@ class V3Stack:
         self.approvals = ApprovalService(repo, self.messaging,
                                          clock=self.clock,
                                          injector=injector,
-                                         root_sid=ROOT_SID)  # Req: F210
+                                         root_sid=ROOT_SID,
+                                         mailer=emailer,  # Req: F210 (F236)
+                                         seg_ok=untracked_seg_ok)
         self.tasks = TaskService(repo, gitx, face, messaging=self.messaging,
                                  home=self.home, clock=self.clock,
                                  timers=self.timers)

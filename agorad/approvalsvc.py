@@ -38,6 +38,13 @@ approval_key/spec（Req: F225 +spec——危险工具门 hash 绑定原文）不
 分层（§1）：ApprovalRepo/Notifier 构造注入——不 import access/storage
 （架构守卫 test_architecture.py），零 SQL；在线注入（OC 调用）必在 UoW 外
 （经 messaging dispatch，提交后 at-least-once）。
+
+Req: F236 无人值守双修（2026-11-30 复盘：审批 100% 过期无人应答）：
+①request 机械豁免 _auto_approvable（uow 外判定——§4 事务内禁子进程）：仅
+bash 命令串形态，段判定经 seg_ok 注入（access/gitx 独占 git 子进程面），
+全段过＝approved 终态＋approval_auto_approved 审计＋批文即时回流 worker。
+②审批邮件缝（compose 注入 mailer，复用 mail.send_email 形态）：pending
+即时一封、expired/orphaned 补拍一封、auto 零邮件，邮件病不断审批链。
 """
 import dataclasses
 import json
@@ -67,8 +74,10 @@ EV_DECIDED = "approval_decided"
 EV_EXPIRED = "approval_expired"
 EV_ORPHANED = "approval_orphaned"
 EV_RECONCILED = "approval_reconciled"
+EV_AUTO = "approval_auto_approved"  # Req: F236 untracked-rm 机械豁免审计
 EV_DENIED = "auth_denied"
 
+_AUTO_TOOLS = frozenset({"bash", "shell_shell_execute"})
 
 # ---- Req: F225 危险工具门 spec 绑定（hash 比对的规范化单源——服务侧独占，
 # 插件门只发原 spec，跨语言漂移面为零） ----
@@ -181,12 +190,15 @@ class ApprovalService:
     def __init__(self, store: ApprovalRepo, messaging: Notifier, *,
                  clock=None, injector=None,
                  max_pending=SESSION_PENDING_MAX,
-                 root_sid=ROOT_SID_DEFAULT):
+                 root_sid=ROOT_SID_DEFAULT,
+                 mailer=None, seg_ok=None):  # Req: F236 邮件缝＋段判定注入
         self._store, self._msg = store, messaging
         self._clock = clock or (lambda: epoch_ms(time.time()))
         self._injector = injector
         self._max_pending = max_pending
         self._root_sid = root_sid
+        self._mailer = mailer
+        self._seg_ok = seg_ok  # untracked-rm 段判定（access/gitx——v3 应用层零 git 子进程自起）
 
     # ---- approval_request ----
 
@@ -240,6 +252,9 @@ class ApprovalService:
                                 task.id, ba, reason, timeout, key, spec),
                             deadline_ms=deadline, created_ms=now)
         self._fire_fp("approval_request", "before", approval=aid)
+        # Req: F236 豁免判定在 uow 外（§4 事务内禁子进程；env_dir 派发时
+        # 钉死）；auto 永不 pending——不占上限零人审负担
+        auto = spec is not None and self._auto_approvable(task.env_dir, spec)
         with self._store.uow():
             # 评审环 R2 同款：终态闸＋uow 内复读任务行防「读后任务恰终态」
             # 竞窗；幂等命中先于上限判定（8 满时同键同载荷重试仍返原行）
@@ -262,26 +277,72 @@ class ApprovalService:
                             f"approval_key {key!r} 已用于本任务他 approval"
                             f"（{hit.id}）且载荷不同——同键载荷须一致")
                     return self._row(hit)  # 幂等命中：零新行/零事件
-            pending = len(self._store.approvals_pending_for_session(
-                actor_sid))
-            if pending >= self._max_pending:
-                raise ContractError(
-                    "conflict",
-                    f"{actor_sid}: pending approval {pending}>="
-                    f"{self._max_pending}——先结案或等决议")
+            if not auto:  # F236 auto 已在 uow 外判定——此处仅消费结果
+                pending = len(self._store.approvals_pending_for_session(
+                    actor_sid))
+                if pending >= self._max_pending:
+                    raise ContractError(
+                        "conflict",
+                        f"{actor_sid}: pending approval {pending}>="
+                        f"{self._max_pending}——先结案或等决议")
             self._store.append_event(self._ev(
                 now, actor_sid, EV_CREATED, task.id,
                 {"approval": aid, "business_action": ba,
                  "deadline_ms": deadline}))
+            if auto:
+                approval = dataclasses.replace(
+                    approval, state=ApprovalState.APPROVED,
+                    attempted_decision="approved")
+                self._store.append_event(self._ev(
+                    now, "agorad", EV_AUTO, task.id,
+                    {"approval": aid, "note": "untracked-rm"}))
             self._store.upsert_approval(approval)
-            msg, _ = self._msg.record(
-                ts_ms=now, from_sid="agorad", to_sid=live.dispatcher_sid,
-                task_id=task.id, kind="approval",
-                body=self._ask_body(approval, reason),
-                dedup_key=f"approval-ask:{aid}")
+            if auto:  # 复用 approved 通知面：批文回流 worker（零等待）
+                msg, _ = self._msg.record(
+                    ts_ms=now, from_sid="agorad", to_sid=actor_sid,
+                    task_id=task.id, kind="approval",
+                    body=self._reply_body(approval, None),
+                    dedup_key=f"approval:{aid}")
+            else:
+                msg, _ = self._msg.record(
+                    ts_ms=now, from_sid="agorad", to_sid=live.dispatcher_sid,
+                    task_id=task.id, kind="approval",
+                    body=self._ask_body(approval, reason),
+                    dedup_key=f"approval-ask:{aid}")
         self._fire_fp("approval_request", "after", approval=aid)
         self._msg.dispatch(msg.id)  # 提交后 WAKE 在线注入（at-least-once）
+        if not auto:  # Req: F236 即时拍人邮件（仅 pending；auto 零邮件）
+            self._mail(task.id, f"任务 {task.id} 请求审批\n\n{ba[:200]}")
         return self._row(approval)
+
+    def _auto_approvable(self, env_dir, spec):
+        """Req: F236 untracked-rm 机械豁免（pending 创建前）：任何不可判定
+        （非命令串/危险形态/tracked/git 病/env_dir 缺/缝未接线）一律 False
+        ＝转人审 fail-open，绝不因判定病自动批。"""
+        try:
+            if not env_dir or not isinstance(env_dir, str):
+                raise ValueError("env_dir 缺失")
+            if (not isinstance(spec, dict)
+                    or spec.get("tool") not in _AUTO_TOOLS
+                    or not isinstance(spec.get("input"), dict)):
+                return False
+            cmd = spec["input"].get("command")
+            if not isinstance(cmd, str) or not cmd.strip():
+                return False  # argv 形/空串——转人审
+            return all(self._seg_ok(env_dir, seg) for seg in re.split(
+                r"\n|&&|\|\||;|\|", _strip_approval_env(cmd)))
+        except Exception:
+            return False  # env 缺/git 病/缝未接线——从人工
+
+    def _mail(self, tid, text):
+        """Req: F236 拍人邮件（mail.send_email 形态，compose 注入）：尽力
+        而为不抛（F54）——邮件病不断链。"""
+        if self._mailer is None:
+            return
+        try:
+            self._mailer(tid, text)
+        except Exception:
+            pass
 
     # ---- approval_reply ----
 
@@ -500,6 +561,9 @@ class ApprovalService:
                 now, "agorad", EV_ORPHANED, fresh.task_id,
                 {"approval": fresh.id, "reason": reason}))
         self._msg.dispatch(msg.id)
+        self._mail(fresh.task_id,  # Req: F236 失联补拍
+                   f"任务 {fresh.task_id} 审批失联\n\n"
+                   f"审批 {fresh.id} 失联（{reason}）")
         return True
 
     def _scan_expiry(self, now) -> int:
@@ -549,6 +613,9 @@ class ApprovalService:
                     siblings.append(sib.id)
                 n += 1 + len(siblings)
             self._msg.dispatch(primary.id)
+            self._mail(fresh.task_id,  # Req: F236 过期补拍
+                       f"任务 {fresh.task_id} 审批已过期\n\n"
+                       f"审批 {fresh.id} 过期无人应答")
             for m in sib_msgs:  # 兄弟通知同走在线注入（OCR round2）
                 self._msg.dispatch(m.id)
         return n

@@ -27,13 +27,18 @@
   随本单翻转）。
 """
 import json
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
-from agorad import compose, contracts, serverv3
+from agorad import approvalsvc, compose, contracts, serverv3
+from agorad.access import gitx as access_gitx
 from agorad.domain import Approval, ApprovalState, Credential, Task
 from agorad.messaging import MessagingService
 from agorad.gitstore import GitStore
@@ -1011,6 +1016,112 @@ class TestApprovalCheckFace(_HttpBase):  # Req: F225 /approval_check 插件拉�
 
 
 SPEC_BASH_PUSH2 = {"tool": "bash", "input": {"command": "git push"}}
+
+
+class _F236(_SvcBase):
+    """Req: F236 公共座：真 git env_dir（tracked.txt 入 index）＋段判定接线。"""
+
+    def setUp(self):
+        super().setUp()
+        self.svc = approvalsvc.ApprovalService(
+            self.repo, self.messaging, clock=self.clock,
+            injector=self.injector,
+            seg_ok=access_gitx.untracked_seg_ok)  # 生产判定缝接线
+
+    def mk_env(self):
+        d = tempfile.mkdtemp(prefix="agora-f236-")
+        self.addCleanup(shutil.rmtree, d, True)
+        subprocess.run(["git", "init", "-q", d], check=True,
+                       capture_output=True)
+        open(d + "/tracked.txt", "w").write("x")
+        subprocess.run(["git", "-C", d, "add", "tracked.txt"], check=True,
+                       capture_output=True)
+        return d
+
+    spec = staticmethod(lambda cmd, tool="bash": {"tool": tool, "input":
+                                                  {"command": cmd}})
+
+
+class TestAutoApprove(_F236):  # Req: F236 断言 A——untracked-rm 机械豁免
+
+    def test_untracked_rm_auto_approved(self):
+        self.seed_task(env_dir=self.mk_env())
+        r = self.req(spec=self.spec("rm -rf build egg-info"))
+        self.assertEqual(r["status"], "approved")
+        ap = self.storage.get_approval(r["approval"])
+        self.assertIs(ap.state, ApprovalState.APPROVED)
+        self.assertEqual(self.events("approval_auto_approved")[0].detail
+                         .get("note"), "untracked-rm")
+        self.assertEqual(self.storage.approvals_by_status(
+            ApprovalState.PENDING.value), [])
+        self.assertEqual(self.storage.timers_all(), [])  # 零定时器
+        [note] = self.messages(WORKER)  # worker 即时收批文（零等待）
+        self.assertIn(b"approved", note.body)
+
+    def test_mixed_segments_and_tracked_target(self):
+        env = self.mk_env()
+        self.seed_task(env_dir=env)
+        self.assertEqual(self.req(spec=self.spec(
+            "git status; rm -f junk.tmp"))["status"], "approved")
+        self.seed_task("ag-t02", env_dir=env)
+        for cmd in ("git reset --hard; rm junk",  # 非白名单段
+                    "rm -f tracked.txt"):  # tracked 目标转人审
+            self.assertEqual(self.req(tid="ag-t02", spec=self.spec(cmd))
+                             ["status"], "pending", cmd)
+        self.assertEqual(len(self.events("approval_auto_approved")), 1)
+
+    def test_dangerous_shapes_goes_human(self):
+        self.seed_task(env_dir=self.mk_env())
+        for cmd in ("rm $(ls)", "rm -rf build/*", "rm ~/x", "rm /etc/passwd"):
+            self.assertEqual(self.req(spec=self.spec(cmd))["status"],
+                             "pending", cmd)
+        self.assertEqual(self.req(spec=self.spec(
+            ["rm", "x"], tool="shell_shell_execute"))["status"], "pending")
+
+    def test_judge_sick_fails_open_to_human(self):
+        self.seed_task()  # env_dir 缺失
+        self.assertEqual(self.req(spec=self.spec("rm junk"))["status"],
+                         "pending")
+        self.seed_task("ag-t02", env_dir=self.mk_env())
+        with mock.patch.object(access_gitx.subprocess, "run",
+                               side_effect=OSError("git down")):  # git 病
+            self.assertEqual(self.req(tid="ag-t02",
+                                      spec=self.spec("rm junk"))["status"],
+                             "pending")
+
+
+class _MailerStub:  # 邮件桩（未配 email.json 的真实缝在 compose 装配 None）
+    def __init__(self):
+        self.calls = []
+    __call__ = lambda self, tid, body: self.calls.append((tid, body))
+
+
+class TestApprovalMail(_F236):  # Req: F236 断言 B——即时/过期拍人邮件
+
+    def _svc_with(self, mailer, seg_ok=access_gitx.untracked_seg_ok):
+        self.svc = ApprovalService(self.repo, self.messaging,
+                                   clock=self.clock, injector=self.injector,
+                                   mailer=mailer, seg_ok=seg_ok)
+
+    def test_pending_and_expired_mail_once_each(self):
+        stub = _MailerStub()
+        self._svc_with(stub)
+        self.seed_task()
+        self.req(timeout=60, ba="rm -rf build egg-info")
+        self.assertEqual(len(stub.calls), 1)  # pending 即时一封
+        self.assertEqual(stub.calls[0][0], "ag-t01")
+        self.assertIn("请求审批\n\nrm -rf build egg-info", stub.calls[0][1])
+        self.clock.advance(61_000)
+        self.svc.sweep()
+        self.assertEqual(len(stub.calls), 2)  # expired 补一封
+        self.assertIn("审批已过期", stub.calls[1][1])
+
+    def test_auto_approved_zero_mail(self):
+        stub = _MailerStub()
+        self._svc_with(stub)
+        self.seed_task(env_dir=self.mk_env())
+        self.req(spec=self.spec("rm -rf build egg-info"))
+        self.assertEqual(stub.calls, [])
 
 
 if __name__ == "__main__":
