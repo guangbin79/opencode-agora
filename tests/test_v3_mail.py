@@ -92,6 +92,9 @@ class _GitxStub:
     def remove_env(self, env_dir):
         raise AssertionError("终态路径不应触 env 回收")
 
+    def rescue_ref(self, project_dir, sha, tid):  # Req: F235 空脸：不产事件
+        return None
+
 
 class _Base(unittest.TestCase):
     TID = "ag-t13"

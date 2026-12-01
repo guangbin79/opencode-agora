@@ -497,7 +497,9 @@ class Recover:
                     f"page: {self._home}/wiki/tasks/{tid}.md\n"
                     f"env: {t.env_dir}\n"
                     "contract: 会话曾死亡已重建——先 check_mail 补拉断点上下文，"
-                    "继续任务页目标；结论经 post(done) 回填")
+                    # Req: F234 reinject 同款 done 协议（与首派 boot 单源语义）
+                    "继续任务页目标；done 前跑评审环出锚（.review-loop 双件），"
+                    "post(kind=done, body=完整40位commit sha 纯串) 回填")
             # Req: F184/F191 harness 分流（非 opencode 重建走带 harness 面；
             # oc 形参零 churn）
             hs = t.harness or "opencode"

@@ -141,6 +141,10 @@ class GitxStub:
         self.calls.append(("remove_env", env))
         self.removed.add(env)
 
+    def rescue_ref(self, project_dir, sha, tid):  # Req: F235
+        self.calls.append(("rescue_ref", project_dir, sha, tid))
+        return f"refs/agora/rescue/{tid}" if (project_dir and sha) else None
+
     def is_ancestor(self, project_dir, ancestor, descendant):
         return (ancestor, descendant) in self.ancestors
 
@@ -529,6 +533,17 @@ class TestDispatch(_Base):  # 断言5
         self.assertIn("_approval", boot)  # ③重发携带引用（MCP 字段形态）
         self.assertIn("AGORA_APPROVAL", boot)  # ③重发携带引用（bash 前缀形态）
 
+    def test_boot_carries_done_protocol_line(self):  # Req: F234（done 协议前置）
+        """BOOT 含交付协议行：评审环出锚＋done body＝完整40位commit sha 纯串
+        ＋结论文本另发 kind=note＋零提交 no-op 申报（拒单试错根因前置消灭）。"""
+        tid = self.mk(verify={"cmd": "true"})
+        self.svc.dispatch(tid, DISPATCHER, "dispatcher")
+        boot = self.oc.boots[-1]
+        self.assertIn("40位", boot)  # done body 格式锚（完整40位commit sha 纯串）
+        self.assertIn("review-loop", boot)  # 评审环出锚（.review-loop 双件）
+        self.assertIn("kind=note", boot)  # 结论文本另发通道
+        self.assertIn("no-op", boot)  # 零新增提交申报路径
+
     def test_can_spawn_failure_recycles_new_env(self):
         tid = self.mk(verify={"cmd": "true"})
         self.oc.fail = True
@@ -617,6 +632,28 @@ class TestCancelFamily(_Base):  # 断言7
         self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
                          {"cancelled": 1})
         self.assertEqual(self.storage.get_task(tid).state, "cancelled")
+
+    def test_parked_done_rescues_commit_ref_before_env_removal(self):  # Req: F235
+        """取消保底：done commit 先落 rescue ref 再回收 env（ag-f9fa17
+        判例——env 回收连带销毁已完成 done commit）。"""
+        tid = self.seed("ag-q3", state="done", commit="c" * 40,
+                        env_dir="/tmp/envs/ag-q3")
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})
+        calls = self.gitx.calls
+        i = calls.index(("rescue_ref", "/repo", "c" * 40, tid))
+        j = calls.index(("remove_env", "/tmp/envs/ag-q3"))
+        self.assertLess(i, j)  # 保底先于回收（顺序即语义）
+        self.assertIn("rescue_ref", self.events(tid))
+
+    def test_cancel_without_commit_skips_rescue(self):  # Req: F235 负路径
+        """无 commit（零新增提交/未受理）取消：零 rescue 调用＋零事件。"""
+        tid = self.seed("ag-q4", state="done", env_dir="/tmp/envs/ag-q4")
+        self.assertEqual(self.svc.cancel(tid, DISPATCHER, "dispatcher"),
+                         {"cancelled": 1})
+        self.assertNotIn(
+            "rescue_ref", [c[0] for c in self.gitx.calls])
+        self.assertNotIn("rescue_ref", self.events(tid))
 
     def test_merged_not_touched_but_kids_cascade(self):
         self.seed("ag-m1", state="merged", worker_sid="ses-w1")

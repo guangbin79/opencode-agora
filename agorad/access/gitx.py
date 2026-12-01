@@ -322,6 +322,16 @@ class Gitx:
         if r.returncode != 0:  # 未合并分支 -d 必拒；级联清理不可半途，升 -D
             self._git(["branch", "-D", env.name], cwd=main)
 
+    def rescue_ref(self, project_dir, sha, tid):  # Req: F235
+        """done commit 取消保底：refs/agora/rescue/<tid> 锚定（env worktree
+        与主仓共享对象库，update-ref 即可免 env 回收连带丢件——ag-f9fa17
+        判例）。best-effort：project_dir/sha 缺席或 git 失败返回 None 不抛。"""
+        if not project_dir or not sha:
+            return None
+        r = self._git(["update-ref", f"refs/agora/rescue/{tid}", str(sha)],
+                      cwd=project_dir, check=False)
+        return f"refs/agora/rescue/{tid}" if r.returncode == 0 else None
+
     def _unregister_worktree(self, main: Path, wt: Path) -> None:  # Req: F96
         """精确路径注销 worktree 注册元数据（替代全局 prune 的跨实例误伤面）。
 

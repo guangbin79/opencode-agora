@@ -557,6 +557,11 @@ class TaskService:
                 "①agora_approval_request 登记审批（business_action=动作描述，spec={tool,input} 按拟调用的工具名与参数原样照录）"
                 "②发完即结束回合，等批准经消息回流 ③批准后按原 spec 逐字重发调用并附批准引用"
                 "（input._approval=<approval id>；bash 亦可用 AGORA_APPROVAL=<id> 命令前缀）\n"
+                # Req: F234 done 协议前置（协议知识随 boot 下发——不再只存
+                # 于拒单回执靠 worker 试错发现）
+                "交付: 结束前跑评审环出锚（.review-loop/.last-reviewed==分支HEAD 且 .review-base 在案），"
+                "post(kind=done, body=完整40位commit sha 纯串，无前缀无附言——结论文本另发 kind=note)；"
+                "零新增提交走 no-op 申报（question，body=no-op: 开头）\n"
                 f"goal: {t.goal}")
         try:
             # Req: F184/F191 harness 分流：非 opencode 走带 harness 面（
@@ -866,6 +871,13 @@ class TaskService:
             # （旧会话停在写面上再删树，F213 楔死判例；best-effort 不阻断）
             self._harvest_worker(tid, task.worker_sid, task.harness, sid,
                                  "tasksvc:settle_cancel")
+        # Req: F235 取消保底：done commit 先落 rescue ref 再回收 env
+        # （best-effort 不阻断取消——ag-f9fa17 env 回收连带丢件判例）
+        if task.commit and self._gitx.rescue_ref(task.project_dir, task.commit, tid):
+            with self._store.uow():
+                self._store.append_event(self._ev(
+                    self._now(), sid, "rescue_ref", tid,
+                    {"note": f"refs/agora/rescue/{tid}={task.commit}"}))
         self._reclaim_env(tid, task.env_dir, sid, "tasksvc:settle_cancel")  # Req: ag-0e6ca3
         return True
 
