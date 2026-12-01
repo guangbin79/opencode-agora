@@ -28,7 +28,9 @@ def _mail_runner(cmd, input_text):
     r = subprocess.run(cmd, input=input_text, text=True, timeout=30,
                        capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode:
-        raise subprocess.CalledProcessError(r.returncode, cmd)
+        # Req: F238：附 stderr 使 email_failed error 真达诊断（缺席回退 str(e)）
+        raise subprocess.CalledProcessError(r.returncode, cmd,
+                                            stderr=r.stderr)
     return r
 
 
