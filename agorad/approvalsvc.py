@@ -319,7 +319,9 @@ class ApprovalService:
     def _auto_approvable(self, env_dir, spec):
         """Req: F236 untracked-rm 机械豁免（pending 创建前）：任何不可判定
         （非命令串/危险形态/tracked/git 病/env_dir 缺/缝未接线）一律 False
-        ＝转人审 fail-open，绝不因判定病自动批。"""
+        ＝转人审 fail-open，绝不因判定病自动批。
+        段判定缝＝access/gitx.py 的 untracked_seg_ok（compose 装配注入
+        seg_ok 消费；rm 目标全 untracked 判据＝ls-files --error-unmatch）。"""
         try:
             if not env_dir or not isinstance(env_dir, str):
                 raise ValueError("env_dir 缺失")
