@@ -45,3 +45,7 @@
 ## [2026-12-01] ingest | installer
 - installer 知识页新建（ag-3ee03d 沉淀，18e7e63）：agorad 生命周期 v2（service 不入自启＋path 监听 service.json 拉起）、守卫三则（service 不覆盖/agorad.env 旋钮模板不覆盖〔承袭 a0a8133〕/二装幂等）、bash 套件复合断言 grep 结构锚判别力、F218 legacy 分支保留裁定；index 模块行登记＋session-lifecycle See also
 - Types: Decision/Strategy
+
+## [2026-12-02] ingest | session-lifecycle
+- F239 zombie 残值保底（probe→anchor→note）＋门端环境不对称教训（AGORA_MAIL_TERMINAL 泄漏→测试气密钉）落 session-lifecycle §5；索引架构决策补一行
+- Types: Decision/Bug Experience

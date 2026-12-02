@@ -1,6 +1,6 @@
 # Session lifecycle（会话生命周期：判僵三级分诊＋世代追踪＋陈旧 env 反噬族）
 
-> Last updated: 2026-11-30
+> Last updated: 2026-12-02
 > 弧线归档（Req: F233，ag-510835）：2026-11-29/30 两天实战——从一次 opencode 服务重启长出的完整能力弧，F223/F230/F231/F232 四单全 merged。素材真源＝plaza `wiki/orch/dogfood-v3git-2026-11-29.md`（下称「狗粮页」）＋`./docs/reqs/entries/{F223,F230,F231,F232}.md`＋四张任务页（plaza view/tasks/{ag-863f85,ag-f2146f,ag-7ecd68,ag-ba7c22}）＋plaza state/messages。「」内文字为素材逐字引用，引文后括注来源；历史叙述照抄不演绎。实现层坑位（oc 适配器世代误杀闸/GAP0 覆盖论证/容器名探针）见 [multi-harness](multi-harness.md)，本页只管生命周期弧线机制。装机/启动模型侧（agorad systemd 双单元/守卫幂等）见 [installer](installer.md)。
 
 ## 一、机制层（判据直可复用）
@@ -120,3 +120,13 @@ T+~40min  F160 梯子退避耗尽 → 终自重派收编（ce7fa4e）
 - [multi-harness](multi-harness.md)——判死探针路由/结构活门的实现层坑位（oc 世代误杀闸、GAP0 覆盖论证、容器确定性名）
 - 狗粮页（plaza wiki/orch/dogfood-v3git-2026-11-29.md）——本页素材真源
 - F223/F230/F231/F232 entries——四单裁定全文
+
+### 5. zombie 梯子到顶残值保底（F239，2026-12-02）
+
+- **Id:** session-lifecycle/f239-zombie-salvage-anchor
+- **Source:** 612b607（ag-1fdd9d）＋./docs/reqs/entries/F239.md
+- 缺口：F235 取消保底只锚 done commit——worker 干完未发 done（task.commit 缺席）时僵死弃单，人事后 cancel→env 回收级联删分支→残值悬空丢失（ag-f9fa17 同款）；2026-12-01 三单（F219/220/236）靠人工记忆 cherry-pick 抢救
+- 机制：_zombie_scan 达限升级位升级前 salvage_probe（git log base..HEAD，fail-open F54）→count>0 复用 rescue_ref 锚主仓＋salvage_anchor 审计＋escalate note 残值行（count/ref/head7/subjects≤3）
+- 边界：锚定败不附行（不虚报已锚定）；subject 按不可信拍平（含全角分号 scrub 防拆行注入）；note 位于 raw 前服务权威位
+- 已知有意限制（B 册候选）：zombie 锚与 F235 cancel 锚共用 refs/agora/rescue/<tid>，后写覆盖先写——恢复语义时先查审计行 salvage_anchor 与 cancel rescue_ref 时间序
+- 配套教训（门端环境不对称）：AGORA_MAIL_TERMINAL＝F237 旋钮烙在 agorad 服务 env，门端 verify 继承而 worker 本地 env 看不见——「本地绿门端红」类失败先查服务端 agorad.env 环境变量泄漏；修法＝测试类 setUp 钉缺省（mock.patch.dict，同 test_v3_mail :629/:639 惯例），不改产品迁就环境
