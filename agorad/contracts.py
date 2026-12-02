@@ -11,6 +11,7 @@ ROLES = ("root", "dispatcher", "worker")
 # 「缺省 30min 上限 24h 归 contracts」——单源在此，服务层消费）
 APPROVAL_TIMEOUT_DEFAULT_S = 1800
 APPROVAL_TIMEOUT_MAX_S = 86400
+APPROVAL_STALE_NAG_MS = 180_000  # Req: F241 审批未决拍人阈（pending 超 180s 恰一封）
 
 
 # ---- 错误模型：业务 code ↔ HTTP 状态 ↔ MCP 负码 三向一处映射 ----

@@ -1126,27 +1126,65 @@ class _MailerStub:  # 邮件桩（未配 email.json 的真实缝在 compose 装�
     __call__ = lambda self, tid, body: self.calls.append((tid, body))
 
 
-class TestApprovalMail(_F236):  # Req: F236 断言 B——即时/过期拍人邮件
+class TestApprovalMail(_F236):  # Req: F241——审批邮件面降噪（即时邮件删除，
+    # 未决拍人替代；F236 过期/失联补拍与 auto 零邮件保留）
 
     def _svc_with(self, mailer, seg_ok=access_gitx.untracked_seg_ok):
         self.svc = ApprovalService(self.repo, self.messaging,
                                    clock=self.clock, injector=self.injector,
                                    mailer=mailer, seg_ok=seg_ok)
 
-    def test_pending_and_expired_mail_once_each(self):
+    def test_request_zero_immediate_mail(self):  # Req: F241 断言a
         stub = _MailerStub()
         self._svc_with(stub)
         self.seed_task()
-        self.req(timeout=60, ba="rm -rf build egg-info")
-        self.assertEqual(len(stub.calls), 1)  # pending 即时一封
-        self.assertEqual(stub.calls[0][0], "ag-t01")
-        self.assertIn("请求审批\n\nrm -rf build egg-info", stub.calls[0][1])
-        self.clock.advance(61_000)
-        self.svc.sweep()
-        self.assertEqual(len(stub.calls), 2)  # expired 补一封
-        self.assertIn("审批已过期", stub.calls[1][1])
+        self.req(timeout=600)
+        self.assertEqual(stub.calls, [])  # 即时零邮件（F236 腿被 F241 替代）
+        self.assertEqual(len(self.messages(DISPATCHER)), 1)  # WAKE 照发
 
-    def test_auto_approved_zero_mail(self):
+    def test_stale_nag_exactly_once(self):  # Req: F241 断言b
+        stub = _MailerStub()
+        self._svc_with(stub)
+        self.seed_task()
+        r = self.req(timeout=600, ba="deploy-prod")
+        self.clock.advance(contracts.APPROVAL_STALE_NAG_MS + 1_000)
+        self.svc.sweep()
+        self.assertEqual(len(stub.calls), 1)
+        self.assertEqual(stub.calls[0][0], "ag-t01")
+        self.assertIn("审批未决", stub.calls[0][1])
+        self.assertIn("180s 无人批", stub.calls[0][1])
+        self.assertIn("deploy-prod", stub.calls[0][1])  # ba 前 200 字
+        self.assertEqual(len(self.events("approval_stale_nag")), 1)
+        self.assertEqual(self.events("approval_stale_nag")[0].actor, "agorad")
+        ap = self.storage.get_approval(r["approval"])
+        self.assertEqual((ap.metadata or {}).get("stale_nagged"), 1)  # 持久标记
+        self.clock.advance(30_000)
+        self.svc.sweep()
+        self.assertEqual(len(stub.calls), 1)  # 不重复拍
+        self.assertEqual(len(self.events("approval_stale_nag")), 1)
+
+    def test_approved_before_stale_zero_mail(self):  # Req: F241 断言c
+        stub = _MailerStub()
+        self._svc_with(stub)
+        self.seed_task()
+        r = self.req(timeout=600)
+        self.reply(r["approval"], "approve")
+        self.clock.advance(contracts.APPROVAL_STALE_NAG_MS + 1_000)
+        self.svc.sweep()
+        self.assertEqual(stub.calls, [])  # 已决不拍
+
+    def test_expiry_precedes_stale_single_mail(self):  # Req: F241 断言d
+        stub = _MailerStub()
+        self._svc_with(stub)
+        self.seed_task()
+        self.req(timeout=60)  # deadline 60s＜未决阈 180s——同 sweep 双过线
+        self.clock.advance(contracts.APPROVAL_STALE_NAG_MS + 1_000)
+        self.svc.sweep()
+        self.assertEqual(len(stub.calls), 1)  # 恰一封过期补拍
+        self.assertIn("审批已过期", stub.calls[0][1])
+        self.assertEqual(self.events("approval_stale_nag"), [])  # 无未决双拍
+
+    def test_auto_approved_zero_mail(self):  # Req: F236 断言保留（F241 边界）
         stub = _MailerStub()
         self._svc_with(stub)
         self.seed_task(env_dir=self.mk_env())

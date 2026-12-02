@@ -39,7 +39,8 @@ from agorad.gitstore import GitStore
 from agorad.healthsvc import (CAP_MS, GAP0_MS, INFRA_GRACE_MS,
                               KIND_DISPATCHER_DEAD, KIND_ENV_GONE,
                               KIND_EXT_STALE, KIND_REINJECT, KIND_STALLED,
-                              KIND_UNPUBLISHED, KIND_ZOMBIE, QUIET_ESCALATES,
+                              KIND_UNPUBLISHED, KIND_VERIFY_DEAD,
+                              KIND_ZOMBIE, MAIL_ESCALATES, QUIET_ESCALATES,
                               HealthService)
 from agorad.mail import send_email  # Req: F207
 from agorad.main import verify_infra_grace_from_env
@@ -565,7 +566,7 @@ class TestStaleScan(_Base):  # 断言6
         self.stale_task()
         self.health.tick()
         self.assertEqual(self.escalate_kinds("ag-st"), [KIND_STALLED])
-        self.assertEqual(len(self.emails), 1)  # quiet 走邮件缝
+        self.assertEqual(self.emails, [])  # Req: F241 stalled 不在邮件白名单
         self.assertEqual(len(self.nudges()), 1)  # 自检注入恰一次
         self.assertIn("僵态自检", self.nudges()[0][1])
         posted = self.bodies(DISPATCHER)
@@ -881,15 +882,17 @@ class TestWaitScan(_Base):  # 断言7
 
 
 class TestEscalate(_Base):  # 断言8
-    def test_quiet_kinds_notify_and_email_seam(self):
+    def test_quiet_kinds_notify_and_email_seam(self):  # Req: F241 白名单改写
         self.seed("ag-e", state="running", worker_sid=WORKER)
         for kind in sorted(QUIET_ESCALATES):
             self.emails.clear()
             self.health.escalate(kind, "ag-e")
-            self.assertEqual(len(self.emails), 1, kind)
+            self.assertEqual(len(self.emails),
+                             1 if kind in MAIL_ESCALATES else 0,
+                             kind)  # 白名单四类恰一封，其余零邮件
             posted = [b for k, b in self.bodies(DISPATCHER) if k == "escalate"]
             self.assertTrue(posted and f"失控[{kind}]" in posted[-1], kind)
-            self.assertIn("escalate", self.events("ag-e"))
+            self.assertIn("escalate", self.events("ag-e"))  # 审计照旧
 
     def test_non_quiet_wakes_without_email(self):
         self.seed("ag-e", state="running", worker_sid=WORKER)
@@ -1002,7 +1005,7 @@ class TestDeliveryWatch(_Base):  # 断言10
                                          commit="a" * 40))
         self.health.tick()  # sha 与补丁均不在 origin：拍
         self.assertEqual(self.escalate_kinds("ag-u"), [KIND_UNPUBLISHED])
-        self.assertEqual(len(self.emails), 1)
+        self.assertEqual(self.emails, [])  # Req: F241 unpublished 零邮件
 
     def test_unpublished_reconciliations_suppress(self):
         for name, over in (("published", {"published": True}),
@@ -1356,11 +1359,11 @@ class TestEscalateEmailOptIn(_Base):
         calls = []
         health = self._health(lambda cmd, inp: calls.append((cmd, inp)))
         self.seed("ag-em", state="running", worker_sid=WORKER)
-        health.escalate(KIND_STALLED, "ag-em")
+        health.escalate(KIND_VERIFY_DEAD, "ag-em")  # F241：白名单类换锚
         self.assertEqual(calls, [(["mail-send", "ops"],
                                   [b for k, b in self.bodies(DISPATCHER)
                                    if k == "escalate"][-1])])
-        self.assertIn("失控[stalled]", calls[0][1])  # 正文＝escalate 合成行
+        self.assertIn("失控[verify-dead]", calls[0][1])  # 正文＝escalate 合成行
         self.assertEqual([(e.event, e.detail.get("to"))
                           for e in self._email_events("ag-em")],
                          [("email_sent", "ops@example.com")])
@@ -1369,7 +1372,7 @@ class TestEscalateEmailOptIn(_Base):
         calls = []
         health = self._health(lambda cmd, inp: calls.append((cmd, inp)))
         self.seed("ag-em", state="running", worker_sid=WORKER)
-        health.escalate(KIND_STALLED, "ag-em")
+        health.escalate(KIND_VERIFY_DEAD, "ag-em")  # F241：白名单类换锚
         self.assertEqual(calls, [])  # 零外呼：runner 不被触
         self.assertEqual(self._email_events("ag-em"), [])  # 零审计＝零外呼
         self.assertIn("escalate", self.events("ag-em"))  # 拍人不因未配置受影响
@@ -1476,9 +1479,10 @@ class TestZombieLadder(_Base):  # Req: F205 断言13（F160 梯后半语义段�
         self.assertIn("window_s=", ev[0].detail["note"])
         self.assertTrue(any(k == "process" and "自动重派" in b
                             for k, b in self.bodies(DISPATCHER)))
-        self.assertEqual(len(self.emails), 2)  # stalled 拍＋自动重派
-        self.assertIn("失控[stalled]", self.emails[0][1])
-        self.assertIn("自动重派", self.emails[1][1])
+        self.assertEqual([b for _, b in self.emails if "失控[" in b],
+                         [])  # Req: F241 stalled 拍零邮件
+        self.assertEqual(len(self.emails), 1)  # 仅自动重派（F160 缝不动）
+        self.assertIn("自动重派", self.emails[0][1])
         self.assertNotIn("ag-z", self.health._nudged)  # 梯级消费即销账
         self.assertEqual(self.zombie_bodies(), [])  # 成功不升级
 

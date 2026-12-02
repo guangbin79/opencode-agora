@@ -51,7 +51,8 @@ REF_LEN = 240
 REF_KINDS = frozenset({"result", "question", "escalate", "verify"})
 REF_MARKS = ("输出尾部", "失败", "异常", "超时", "artifact=")
 # Req: F207 (F63) 终态邮件集＋窗去重（v2 同款：只吞 merged→closed 门尾邻对）
-TERMINAL_MAIL = frozenset({"merged", "closed", "blocked", "cancelled"})
+# Req: F241 cancelled 除名——一律零邮件不发不占窗（当日 5 封取消邮件全噪音）
+TERMINAL_MAIL = frozenset({"merged", "closed", "blocked"})
 MAIL_WINDOW_MS = 60_000
 
 # Req: F174 no-op 申报前缀（全/半角冒号等价，F173 口径）；v2 同构副本在
@@ -211,8 +212,11 @@ class MessagingService:
 
     def mail_transition(self, tid, to, text, task):
         """Req: F207 (F63/F171) 终态邮件必达：终态迁移（merged/closed/
-        blocked/cancelled）外呼一封，正文经 mail.human_mail 人话渲染（会话
-        行 text 逐字节不变——渲染只进邮件面）。独立于会话投递：dispatcher
+        blocked——cancelled 已随 F241 除名，一律零邮件不发不占窗）外呼一封，
+        正文经 mail.human_mail 人话渲染（会话行 text 逐字节不变——渲染只进
+        邮件面）。Req: F241 收件判据：仅主会话任务（str(root_sid or "") 以
+        "ses" 开头）发——子代理/root 面终态静默；F237 abnormal_only 旋钮
+        判定保持在先。独立于会话投递：dispatcher
         未登记/落库 I/O 败不吞邮件兜底（必达恰在故障场景兑现——调用方在
         结算路径无条件调用）。(tid,60s) 窗只吞 merged→closed 门尾相邻对
         （merged 发信才占窗；mailer 返 False＝确认败不占窗，closed 可重试）
@@ -226,6 +230,8 @@ class MessagingService:
             return
         if self._abnormal_only and to in ("merged", "closed"):
             return  # Req: F237 分级：正常终态静默（不发不占窗），异常终态照发
+        if not str(task.root_sid or "").startswith("ses"):
+            return  # Req: F241 仅主会话任务发（子代理/root 面静默）
         try:
             key = (tid, to, task.updated_ms)
             if key in self._mailed_keys:

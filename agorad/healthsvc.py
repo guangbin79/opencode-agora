@@ -26,7 +26,9 @@ escalate：正文服务权威合成；任务/worker 供给文本拍平进「不�
 （≤500 字符，防伪造服务行）；沿 dispatcher_sid 上行至根任务，拍根任务
 派发方（主会话）；七类 quiet（stalled/env-gone/verify-dead/verify-infra/
 external-stale/unpublished/zombie）走 notify 通道（DeliveryPolicy
-NOTIFY_EMAIL）＋邮件缝（emailer 注入，缺省无）；事件审计行同 UoW 落账。
+NOTIFY_EMAIL）＋邮件缝（emailer 注入，缺省无；Req: F241 邮件面收白名单
+MAIL_ESCALATES 四类——stalled/env-gone/unpublished 仅 notify）；事件审计
+行同 UoW 落账。
 nudge：僵态拍人后 worker 自检提示注入恰一次（F70），失败不重试不阻断拍人。
 
 驻留龄基线：v3 DeliveryState 无 v2 handoff_at/delivered_at 投影，以任务
@@ -55,6 +57,12 @@ KIND_ZOMBIE = "zombie"  # Req: F160 僵死梯子到顶（nudge 后零产出且�
 QUIET_ESCALATES = frozenset({KIND_STALLED, KIND_ENV_GONE, KIND_VERIFY_DEAD,
                              KIND_VERIFY_INFRA, KIND_EXT_STALE,
                              KIND_UNPUBLISHED, KIND_ZOMBIE})
+
+# Req: F241 邮件白名单：quiet 七类中仅此四类走邮件缝（当日 13 封 escalate
+# 邮件全噪音复盘——stalled/env-gone/unpublished 高频低值，审计＋派发方
+# post 照旧、仅停邮件；F160 自动重派通知邮件不在本缝，独立不动）
+MAIL_ESCALATES = frozenset({KIND_ZOMBIE, KIND_VERIFY_DEAD,
+                            KIND_VERIFY_INFRA, KIND_EXT_STALE})
 
 KIND_NOTE = {
     KIND_STALLED: "在飞超 20min 无活动（僵态候选），请人工关注",
@@ -905,7 +913,7 @@ class HealthService:
                                escalate_kind=kind)
             except Exception:
                 pass
-        if kind in QUIET_ESCALATES and self._emailer is not None:
+        if kind in MAIL_ESCALATES and self._emailer is not None:  # Req: F241 白名单
             try:
                 self._emailer(tid, body)
             except Exception:

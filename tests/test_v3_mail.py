@@ -119,7 +119,8 @@ class _Base(unittest.TestCase):
                       target_branch="main", commit=SHA,
                       delivery=domain.DeliveryState(
                           target_branch="main", commit=SHA),
-                      dispatcher_sid="ses-d1")
+                      dispatcher_sid="ses-d1",
+                      root_sid="ses-d1")  # Req: F241 主会话缺省（判据锚）
         fields.update(over)
         return domain.Task(**fields)
 
@@ -213,10 +214,11 @@ class TestSendEmail(_Base):
 
 
 class TestTerminalMailGrading(_Base):
-    """Req: F237 终态邮件分级旋钮：abnormal_only=True 时 merged/closed 不发
-    不占窗、blocked/cancelled 照发；缺省 all 行为零变化（60s 窗语义不动，
-    锚在 TestTerminalMail）。未知值＝all 属 compose 装配映射，锚在
-    TestComposeOptIn。"""
+    """Req: F237 终态邮件分级旋钮＋Req: F241 收件判据：abnormal_only=True
+    时 merged/closed 不发不占窗；cancelled 一律零邮件（不发不占窗，F241
+    已从 TERMINAL_MAIL 除名）；blocked/merged/closed 仅主会话任务
+    （root_sid=ses*）发。缺省 all 的 60s 窗语义不动（锚在 TestTerminalMail）。
+    未知值＝all 属 compose 装配映射，锚在 TestComposeOptIn。"""
 
     def _svc_grade(self):
         return MessagingService(
@@ -230,11 +232,27 @@ class TestTerminalMailGrading(_Base):
         svc.mail_transition(self.TID, "closed", "y", self._task())
         self.assertEqual(self.mailed, [])  # 正常终态静默：不发不占窗
 
-    def test_abnormal_only_sends_blocked_and_cancelled(self):
+    def test_abnormal_only_sends_blocked_not_cancelled(self):  # Req: F241
         svc = self._svc_grade()
         svc.mail_transition(self.TID, "blocked", "x", self._task())
         svc.mail_transition(self.TID, "cancelled", "y", self._task())
-        self.assertEqual([t for t, _ in self.mailed], [self.TID, self.TID])
+        self.assertEqual([t for t, _ in self.mailed],
+                         [self.TID])  # blocked 照发；cancelled 零邮件
+
+    def test_cancelled_zero_mail_even_main_session(self):  # Req: F241 断言e
+        self._svc().mail_transition(self.TID, "cancelled", "任务已取消",
+                                    self._task(root_sid="ses-u1"))
+        self.assertEqual(self.mailed, [])  # 一律零邮件（all 模式亦不发）
+
+    def test_blocked_subagent_task_zero_mail(self):  # Req: F241 断言f
+        self._svc().mail_transition(self.TID, "blocked", "受阻",
+                                    self._task(root_sid="issue-agent:x"))
+        self.assertEqual(self.mailed, [])  # 非主会话（子代理）静默
+
+    def test_blocked_main_session_task_mails(self):  # Req: F241 断言g
+        self._svc().mail_transition(self.TID, "blocked", "受阻",
+                                    self._task(root_sid="ses-u1"))
+        self.assertEqual(len(self.mailed), 1)
 
     def test_default_all_keeps_merged_mail(self):
         self._svc().mail_transition(
@@ -268,8 +286,8 @@ class TestTerminalMail(_Base):
     def test_replay_same_transition_deduped(self):
         task = self._task()
         svc = self._svc()
-        svc.mail_transition(self.TID, "cancelled", "任务已取消", task)
-        svc.mail_transition(self.TID, "cancelled", "任务已取消", task)
+        svc.mail_transition(self.TID, "blocked", "任务受阻", task)  # F241：cancelled 已除名
+        svc.mail_transition(self.TID, "blocked", "任务受阻", task)
         self.assertEqual(len(self.mailed), 1)  # 同 (tid,to,updated) 恰一封
 
     def test_merged_then_closed_window_single_email(self):
@@ -375,7 +393,7 @@ class TestTerminalMailFlow(_Base):
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0][0], self.TID)
 
-    def test_cancel_sends_mail_and_result(self):
+    def test_cancel_zero_mail_but_result_still_persists(self):  # Req: F241 断言e
         with self.storage.uow():
             self.storage.upsert_task(
                 self._task(state="running", worker_sid="ses-w1"))
@@ -383,10 +401,9 @@ class TestTerminalMailFlow(_Base):
         ts = self._tasksvc(
             mailer=lambda tid, b: sent.append((tid, b)) or True)
         ts.cancel(self.TID, "ses-d1", "dispatcher")
-        self.assertEqual([b.splitlines()[0] for _, b in sent],
-                         [f"[agora] 已取消：{SUMMARY}（{self.TID}）"])
+        self.assertEqual(sent, [])  # cancelled 一律零邮件（不发不占窗）
         (m,) = self.storage.messages_for_sid("ses-d1")
-        self.assertEqual(m.kind, "result")
+        self.assertEqual(m.kind, "result")  # 会话行不受影响
 
 
 class TestHumanMail(unittest.TestCase):
@@ -597,7 +614,8 @@ class TestComposeOptIn(unittest.TestCase):
         with stack.storage.uow():
             stack.storage.upsert_task(domain.Task(
                 id=self.TID, state="done", title=SUMMARY,
-                dispatcher_sid="ses-d1"))
+                dispatcher_sid="ses-d1",
+                root_sid="ses-d1"))  # Req: F241 主会话任务（终态邮件判据）
         return stack
 
     def test_email_json_wires_emailer_and_terminal_mail(self):

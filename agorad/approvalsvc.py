@@ -43,8 +43,11 @@ Req: F236 无人值守双修（2026-11-30 复盘：审批 100% 过期无人应�
 ①request 机械豁免 _auto_approvable（uow 外判定——§4 事务内禁子进程）：仅
 bash 命令串形态，段判定经 seg_ok 注入（access/gitx 独占 git 子进程面），
 全段过＝approved 终态＋approval_auto_approved 审计＋批文即时回流 worker。
-②审批邮件缝（compose 注入 mailer，复用 mail.send_email 形态）：pending
-即时一封、expired/orphaned 补拍一封、auto 零邮件，邮件病不断审批链。
+②审批邮件缝（compose 注入 mailer，复用 mail.send_email 形态）：expired/
+orphaned 补拍一封、auto 零邮件，邮件病不断审批链；Req: F241 pending 即时
+邮件删除（秒批形态全噪音）——未决超 APPROVAL_STALE_NAG_MS 恰拍一封
+（stale_nagged 持久标记＋approval_stale_nag 审计；扫窗序 reconcile→
+orphan→expiry→stale，过期先行同 sweep 不双拍）。
 """
 import dataclasses
 import json
@@ -53,7 +56,8 @@ import secrets
 import time
 import typing
 
-from agorad.contracts import (APPROVAL_TIMEOUT_DEFAULT_S,
+from agorad.contracts import (APPROVAL_STALE_NAG_MS,
+                              APPROVAL_TIMEOUT_DEFAULT_S,
                               APPROVAL_TIMEOUT_MAX_S, ContractError)
 from agorad.domain import (Approval, ApprovalState, Event, Task,
                            approval_transition, epoch_ms)
@@ -74,6 +78,7 @@ EV_DECIDED = "approval_decided"
 EV_EXPIRED = "approval_expired"
 EV_ORPHANED = "approval_orphaned"
 EV_RECONCILED = "approval_reconciled"
+EV_STALE = "approval_stale_nag"  # Req: F241 未决拍人审计
 EV_AUTO = "approval_auto_approved"  # Req: F236 untracked-rm 机械豁免审计
 EV_DENIED = "auth_denied"
 
@@ -312,8 +317,8 @@ class ApprovalService:
                     dedup_key=f"approval-ask:{aid}")
         self._fire_fp("approval_request", "after", approval=aid)
         self._msg.dispatch(msg.id)  # 提交后 WAKE 在线注入（at-least-once）
-        if not auto:  # Req: F236 即时拍人邮件（仅 pending；auto 零邮件）
-            self._mail(task.id, f"任务 {task.id} 请求审批\n\n{ba[:200]}")
+        # Req: F241 即时拍人邮件已删（F236「请求审批」邮件秒批形态全噪音
+        # ——pending 阶段拍人归 sweep._scan_stale 未决提醒）
         return self._row(approval)
 
     def _auto_approvable(self, env_dir, spec):
@@ -473,11 +478,14 @@ class ApprovalService:
     # ---- 扫描（对账/孤儿/过期；节奏归装配线程）----
 
     def sweep(self, now_ms=None) -> int:
-        """单轮：resolving 对账→孤儿三自动→过期。返回本轮终结笔数。"""
+        """单轮：resolving 对账→孤儿三自动→过期→未决拍人（Req: F241——
+        过期先行，同 sweep 不双拍）。返回本轮终结笔数（未决拍人不终结）。"""
         now = self._clock() if now_ms is None else now_ms
-        return (self._reconcile_resolving(now)
-                + self._scan_orphans(now)
-                + self._scan_expiry(now))
+        n = (self._reconcile_resolving(now)
+             + self._scan_orphans(now)
+             + self._scan_expiry(now))
+        self._scan_stale(now)
+        return n
 
     def _reconcile_resolving(self, now) -> int:
         """崩窗对账（§7）：attempted_decision 在案→补走 _settle 同款结算
@@ -624,6 +632,36 @@ class ApprovalService:
                        f"审批 {fresh.id} 过期无人应答")
             for m in sib_msgs:  # 兄弟通知同走在线注入（OCR round2）
                 self._msg.dispatch(m.id)
+        return n
+
+    def _scan_stale(self, now) -> int:
+        """Req: F241 未决拍人：pending 超 APPROVAL_STALE_NAG_MS 仍无人决→
+        恰一封「审批未决」＋持久标记 metadata["stale_nagged"]=1（幂等防重
+        拍）＋approval_stale_nag 审计。居扫窗序末位（过期先行，同 sweep 不
+        双拍）；即时邮件已随 F241 删除，此为 pending 阶段唯一拍人邮件。"""
+        n = 0
+        for ap in self._store.approvals_by_status(
+                ApprovalState.PENDING.value):
+            if (ap.created_ms is None
+                    or now - ap.created_ms < APPROVAL_STALE_NAG_MS
+                    or (ap.metadata or {}).get("stale_nagged")):
+                continue
+            with self._store.uow():
+                fresh = self._store.get_approval(ap.id)
+                if (fresh is None or fresh.state is not ApprovalState.PENDING
+                        or (fresh.metadata or {}).get("stale_nagged")):
+                    continue  # 竞窗：已终态/已拍——幂等让位
+                self._store.upsert_approval(dataclasses.replace(
+                    fresh, metadata={**(fresh.metadata or {}),
+                                     "stale_nagged": 1}))
+                self._store.append_event(self._ev(
+                    now, "agorad", EV_STALE, fresh.task_id,
+                    {"approval": fresh.id}))
+            self._mail(fresh.task_id,
+                       f"任务 {fresh.task_id} 审批未决"
+                       f"（{APPROVAL_STALE_NAG_MS // 1000}s 无人批）\n\n"
+                       f"{(fresh.question or '')[:200]}")
+            n += 1
         return n
 
     # ---- 内部 ----
