@@ -513,7 +513,8 @@ class HealthService:
         if not probed or probed[0] <= 0 or not probed[1]:
             return None
         count, head_sha, subjects = probed
-        ref = self._gitx.rescue_ref(t.project_dir, head_sha, tid)
+        ref = self._gitx.rescue_ref(t.project_dir, head_sha, tid,
+                                    sub="zombie")  # Req: F240 独立命名空间
         if not ref:  # 锚定失败不虚报已锚定
             return None
         try:  # 审计尽力而为：败不拦通知行

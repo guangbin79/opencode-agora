@@ -98,7 +98,7 @@ class PubGitxStub:
         self.raises = False
         self.salvage = None  # F239：salvage_probe 预置 (count, sha, subjects)；None＝探针病
         self.salvage_raises = False
-        self.rescues = []  # F239 rescue_ref 调用记录 [(project_dir, sha, tid)]
+        self.rescues = []  # F239 rescue_ref 调用记录 [(project_dir, sha, tid, sub)]
 
     def publication(self, repo_dir, branch=None):
         if self.raises:
@@ -124,9 +124,9 @@ class PubGitxStub:
             raise RuntimeError("probe sick")
         return self.salvage
 
-    def rescue_ref(self, project_dir, sha, tid):  # Req: F235 桩（F239 残值保底用）
-        self.rescues.append((project_dir, sha, tid))
-        return f"refs/agora/rescue/{tid}"
+    def rescue_ref(self, project_dir, sha, tid, sub=None):  # Req: F235/F240 桩（F239 残值保底用）
+        self.rescues.append((project_dir, sha, tid, sub))
+        return f"refs/agora/rescue/{sub}/{tid}" if sub else f"refs/agora/rescue/{tid}"
 
 
 class FakeClock:
@@ -1574,16 +1574,18 @@ class TestZombieLadder(_Base):  # Req: F205 断言13（F160 梯后半语义段�
         self._zombie(fail_streak=3, env_dir=self._quiet_env(), env_base="b" * 40)
         self._arm_and_travel("ag-z")
         self.health.tick()
-        self.assertEqual(self.gitx.rescues, [("/repo", sha, "ag-z")])  # 锚定
+        self.assertEqual(self.gitx.rescues,
+                         [("/repo", sha, "ag-z", "zombie")])  # 锚定（F240 zombie 命名空间）
         body = self.zombie_bodies()[0]
         self.assertIn("残值 2 commit", body)
-        self.assertIn("refs/agora/rescue/ag-z", body)
+        self.assertIn("refs/agora/rescue/zombie/ag-z", body)
         self.assertIn("aaaaaaa：finish，fake：别重启", body)  # 「；」消毒防锚条目伪造
         self.assertNotIn("finish；fake", body)
         ev = [e for e in self.storage.events_for_task("ag-z")
               if e.event == "salvage_anchor"]
         self.assertEqual(len(ev), 1)
-        self.assertEqual(ev[0].detail, {"ref": "refs/agora/rescue/ag-z", "sha": sha, "count": 2})
+        self.assertEqual(ev[0].detail,
+                         {"ref": "refs/agora/rescue/zombie/ag-z", "sha": sha, "count": 2})
         self.assertIn("达限", body)  # raw 照常
 
     def test_zombie_salvage_zero_count_skips_anchor(self):  # Req: F239

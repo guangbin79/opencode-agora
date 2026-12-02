@@ -377,18 +377,22 @@ class Gitx:
         if r.returncode != 0:  # 未合并分支 -d 必拒；级联清理不可半途，升 -D
             self._git(["branch", "-D", env.name], cwd=main)
 
-    def rescue_ref(self, project_dir, sha, tid):  # Req: F235
+    def rescue_ref(self, project_dir, sha, tid, sub=None):  # Req: F235/F240
         """done commit 取消保底：refs/agora/rescue/<tid> 锚定（env worktree
         与主仓共享对象库，update-ref 即可免 env 回收连带丢件——ag-f9fa17
-        判例）。best-effort：project_dir/sha 缺席或 git 失败返回 None 不抛。"""
+        判例）。sub 在场＝独立子命名空间 refs/agora/rescue/<sub>/<tid>，
+        免与其他保底锚（如 F235 cancel）后写互覆。best-effort：
+        project_dir/sha 缺席或 git 失败返回 None 不抛。"""
         if not project_dir or not sha:
             return None
+        ref = (f"refs/agora/rescue/{sub}/{tid}" if sub
+               else f"refs/agora/rescue/{tid}")
         try:
-            r = self._git(["update-ref", f"refs/agora/rescue/{tid}", str(sha)],
+            r = self._git(["update-ref", ref, str(sha)],
                           cwd=project_dir, check=False)
         except (OSError, RuntimeError):  # Popen 病（cwd/git 缺席）守不抛契约
             return None
-        return f"refs/agora/rescue/{tid}" if r.returncode == 0 else None
+        return ref if r.returncode == 0 else None
 
     def salvage_probe(self, env_dir, base):  # Req: F239
         """zombie 残值探测：base..HEAD 未交付 commit 概要；env/base 缺席或

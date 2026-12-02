@@ -110,6 +110,18 @@ class TestAccessGitx(unittest.TestCase):
         self.assertEqual(self.gx.salvage_probe(env, prev),
                          (1, self._head(env), ["a"]))  # \r 碎片不入账：sha 前缀锚真记录
 
+    def test_rescue_ref_sub_namespace_shape(self):  # Req: F240
+        """sub 在场锚独立子命名空间 refs/agora/rescue/zombie/<tid>；缺省
+        维持 F235 legacy 形态 refs/agora/rescue/<tid>（rev-parse 存在性即断言）。"""
+        sha = self._head(self.repo)
+        self.assertEqual(self.gx.rescue_ref(self.repo, sha, "gt-f240"),
+                         "refs/agora/rescue/gt-f240")  # 缺省＝legacy
+        self._git(["rev-parse", "--verify", "refs/agora/rescue/gt-f240"], cwd=self.repo)
+        self.assertEqual(
+            self.gx.rescue_ref(self.repo, sha, "gt-f240", sub="zombie"),
+            "refs/agora/rescue/zombie/gt-f240")  # sub 在场＝zombie 命名空间
+        self._git(["rev-parse", "--verify", "refs/agora/rescue/zombie/gt-f240"], cwd=self.repo)
+
     def test_merge_ok_fast_forward(self):  # Req: F7
         env = self.gx.build_env(self.repo, "gt-x2")
         env_sha = self._commit(Path(env), {"src.py": "v2\nfeature"}, "task work")
