@@ -881,7 +881,8 @@ class HealthService:
     def escalate(self, kind, tid, raw=None, streak=None, note=None):
         """失控拍人：正文服务权威合成；raw 为任务/worker 供给文本（不可信，
         拍平防伪造服务行）；note 服务权威补充行（F239 残值保底，位于 raw
-        前）。quiet 七类走 notify＋邮件缝；沿 dispatcher_sid 上行拍根（R25-A）。"""
+        前）。quiet 七类走 notify，仅 MAIL_ESCALATES 四类再走邮件缝
+        （Req: F241）；沿 dispatcher_sid 上行拍根（R25-A）。"""
         t = self._store.get_task(tid)
         if t is None:
             return
