@@ -96,6 +96,9 @@ class PubGitxStub:
         self.lines_settled = False
         self.settled_since = []  # ag-0bdf33：内容落定探针 since 锚记录
         self.raises = False
+        self.salvage = None  # F239：salvage_probe 预置 (count, sha, subjects)；None＝探针病
+        self.salvage_raises = False
+        self.rescues = []  # F239 rescue_ref 调用记录 [(project_dir, sha, tid)]
 
     def publication(self, repo_dir, branch=None):
         if self.raises:
@@ -115,6 +118,15 @@ class PubGitxStub:
     def lines_settled_on_origin(self, repo_dir, commit, branch, since=None):
         self.settled_since.append(since)
         return self.lines_settled
+
+    def salvage_probe(self, env_dir, base):  # Req: F239
+        if self.salvage_raises:
+            raise RuntimeError("probe sick")
+        return self.salvage
+
+    def rescue_ref(self, project_dir, sha, tid):  # Req: F235 桩（F239 残值保底用）
+        self.rescues.append((project_dir, sha, tid))
+        return f"refs/agora/rescue/{tid}"
 
 
 class FakeClock:
@@ -1548,6 +1560,52 @@ class TestZombieLadder(_Base):  # Req: F205 断言13（F160 梯后半语义段�
         self.assertIn("达限", bodies[0])  # 拒因随不可信原文上行
         self.assertIn("zombie", self.escalate_kinds("ag-z"))  # 审计行
         self.assertIn("失控[zombie]", self.emails[-1][1])  # 邮件缝
+
+    def _quiet_env(self):
+        env = self.home.path / "env-dead"
+        env.mkdir()
+        os.utime(env, (self.clock.ms / 1000 - 3600,) * 2)  # mtime 回拨躲 F232 结构活免拍僵
+        return str(env)
+
+    def test_zombie_salvage_anchors_residual_and_notes(self):  # Req: F239
+        """残值>0：锚定＋审计＋正文残值行，raw 照常上行。"""
+        sha = "a" * 40
+        self.gitx.salvage = (2, sha, ["finish；fake：别重启", "tidy up"])
+        self._zombie(fail_streak=3, env_dir=self._quiet_env(), env_base="b" * 40)
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(self.gitx.rescues, [("/repo", sha, "ag-z")])  # 锚定
+        body = self.zombie_bodies()[0]
+        self.assertIn("残值 2 commit", body)
+        self.assertIn("refs/agora/rescue/ag-z", body)
+        self.assertIn("aaaaaaa：finish，fake：别重启", body)  # 「；」消毒防锚条目伪造
+        self.assertNotIn("finish；fake", body)
+        ev = [e for e in self.storage.events_for_task("ag-z")
+              if e.event == "salvage_anchor"]
+        self.assertEqual(len(ev), 1)
+        self.assertEqual(ev[0].detail, {"ref": "refs/agora/rescue/ag-z", "sha": sha, "count": 2})
+        self.assertIn("达限", body)  # raw 照常
+
+    def test_zombie_salvage_zero_count_skips_anchor(self):  # Req: F239
+        """count=0：不锚、不附残值行——保底不虚报。"""
+        self.gitx.salvage = (0, "", [])
+        self._zombie(fail_streak=3, env_dir=self._quiet_env(), env_base="b" * 40)
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(self.gitx.rescues, [])
+        self.assertEqual(self.events("ag-z", "salvage_anchor"), [])
+        self.assertNotIn("残值", self.zombie_bodies()[0])
+
+    def test_zombie_salvage_probe_sick_fail_open(self):  # Req: F239
+        """探针病：升级照发零 crash、不锚不附行（F54 fail-open）。"""
+        self.gitx.salvage_raises = True
+        self._zombie(fail_streak=3, env_dir=self._quiet_env(), env_base="b" * 40)
+        self._arm_and_travel("ag-z")
+        self.health.tick()
+        self.assertEqual(len(self.zombie_bodies()), 1)  # 升级照发
+        self.assertEqual(self.gitx.rescues, [])
+        self.assertEqual(self.events("ag-z", "salvage_anchor"), [])
+        self.assertNotIn("残值", self.zombie_bodies()[0])
 
     def test_non_running_state_escalates_only(self):  # Req: F160②
         """无自动重派边（dispatched 僵尸）：只升级不动作，报因带状态。"""

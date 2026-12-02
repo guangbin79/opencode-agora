@@ -87,6 +87,29 @@ class TestAccessGitx(unittest.TestCase):
         self.assertEqual(Gitx._slug("env{prod}"), "env{prod}")  # { 单独合法，恒等
         self.assertEqual(Gitx._slug("a@{b"), "a@_b")  # 只断 @{ 序列
 
+    def test_salvage_probe_shape_and_absent_env(self):  # Req: F239
+        """残值探针：base 后有提交→(count, head_sha, subjects≤3)；零提交
+        count 0；env 不在盘/base 缺席→None（fail-open）。"""
+        env = Path(self.gx.build_env(self.repo, "gt-s1"))
+        base = self._head(env)
+        self._commit(env, {"a.py": "1"}, "salvage one")
+        self._commit(env, {"a.py": "2"}, "salvage two")
+        count, head, subjects = self.gx.salvage_probe(env, base)
+        self.assertEqual(count, 2)
+        self.assertEqual(head, self._head(env))  # 首行 sha＝HEAD（log 新在前）
+        self.assertEqual(subjects, ["salvage two", "salvage one"])
+        self.assertEqual(self.gx.salvage_probe(env, self._head(env))[0], 0)  # base 前不计
+        for i in (3, 4):
+            self._commit(env, {"a.py": str(i)}, f"salvage {i}")
+        self.assertEqual(self.gx.salvage_probe(env, base)[2],
+                         ["salvage 4", "salvage 3", "salvage two"])  # 截 ≤3
+        self.assertIsNone(self.gx.salvage_probe(self.tmp / "no-env", base))
+        self.assertIsNone(self.gx.salvage_probe(env, ""))
+        prev = self._head(env)
+        self._git(["commit", "--allow-empty", "-m", "a\rb"], cwd=env)  # \r subject
+        self.assertEqual(self.gx.salvage_probe(env, prev),
+                         (1, self._head(env), ["a"]))  # \r 碎片不入账：sha 前缀锚真记录
+
     def test_merge_ok_fast_forward(self):  # Req: F7
         env = self.gx.build_env(self.repo, "gt-x2")
         env_sha = self._commit(Path(env), {"src.py": "v2\nfeature"}, "task work")

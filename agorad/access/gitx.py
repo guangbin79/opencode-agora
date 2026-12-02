@@ -390,6 +390,24 @@ class Gitx:
             return None
         return f"refs/agora/rescue/{tid}" if r.returncode == 0 else None
 
+    def salvage_probe(self, env_dir, base):  # Req: F239
+        """zombie 残值探测：base..HEAD 未交付 commit 概要；env/base 缺席或
+        任何异常返 None（F54 fail-open）。返回 (count, head_sha, subjects≤3)。"""
+        if not env_dir or not base:
+            return None
+        try:
+            r = self._git(["log", "--format=%H %s", f"{base}..HEAD"],
+                          cwd=env_dir, check=False)
+        except (OSError, RuntimeError):  # Popen 病（cwd/git 缺席）
+            return None
+        if r.returncode != 0:
+            return None
+        pairs = [ln.split(" ", 1) for ln in r.stdout.split("\n") if self._SHA40.fullmatch(ln[:40])]
+        if not pairs:
+            return (0, "", [])
+        return (len(pairs), pairs[0][0],
+                [" ".join(p[1].split()) if len(p) > 1 else "" for p in pairs[:3]])  # 拍平 \r/tabs：subject 不可信防拆行
+
     def _unregister_worktree(self, main: Path, wt: Path) -> None:  # Req: F96
         """精确路径注销 worktree 注册元数据（替代全局 prune 的跨实例误伤面）。
 

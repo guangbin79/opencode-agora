@@ -485,7 +485,8 @@ class HealthService:
             try:
                 why = self._auto_redispatch(tid, t, window_ms=gap, age_s=age_s)
                 if why is not None:
-                    self.escalate(KIND_ZOMBIE, tid, raw=why)
+                    self.escalate(KIND_ZOMBIE, tid, raw=why,
+                                  note=self._salvage_note(tid, t))
             except Exception as e:
                 self._nudged[tid] = entry  # 半失败回填：动作下轮重试不丢报
                 try:  # 失败留痕（评审环 R3）：静默重试环不可观测，同 rejected 口径
@@ -496,6 +497,35 @@ class HealthService:
                 except Exception:
                     pass
                 continue
+
+    def _salvage_note(self, tid, t):  # Req: F239
+        """zombie 残值保底（F54 fail-open）：探 env→锚定＋审计（F235 同机制）；
+        缺席/病/count==0/锚定败一律返 None 不附行、不阻断升级。"""
+        if self._gitx is None or not t.env_dir or not t.env_base:
+            return None
+        env = pathlib.Path(t.env_dir)
+        if not env.is_dir():
+            return None
+        try:
+            probed = self._gitx.salvage_probe(env, t.env_base)
+        except Exception:
+            return None
+        if not probed or probed[0] <= 0 or not probed[1]:
+            return None
+        count, head_sha, subjects = probed
+        ref = self._gitx.rescue_ref(t.project_dir, head_sha, tid)
+        if not ref:  # 锚定失败不虚报已锚定
+            return None
+        try:  # 审计尽力而为：败不拦通知行
+            with self._store.uow():
+                self._store.append_event(self._ev(
+                    self._now(), "health", "salvage_anchor", tid,
+                    {"ref": ref, "sha": head_sha, "count": count}))
+        except Exception:
+            pass
+        return (f"env 残值 {count} commit 已锚定 {ref}（head "
+                + "；".join(f"{head_sha[:7]}：{s.replace('；', '，')}"
+                           for s in (subjects or ())[:3]) + "）——可捞回")[:_RAW_MAX]
 
     def _auto_redispatch(self, tid, t, window_ms, age_s):
         """机械重派单点：连败达限/状态无重派边先判（只升级），重派经
@@ -839,10 +869,10 @@ class HealthService:
                 f"env 最近写入 {max(0, int(now / 1000 - act))} 秒前")
         return f"\n{'；'.join(parts)}" if parts else ""
 
-    def escalate(self, kind, tid, raw=None, streak=None):
+    def escalate(self, kind, tid, raw=None, streak=None, note=None):
         """失控拍人：正文服务权威合成；raw 为任务/worker 供给文本（不可信，
-        拍平防伪造服务行）。quiet 七类走 notify 通道＋邮件缝；沿
-        dispatcher_sid 上行至根任务拍根派发方（主会话，R25-A）。"""
+        拍平防伪造服务行）；note 服务权威补充行（F239 残值保底，位于 raw
+        前）。quiet 七类走 notify＋邮件缝；沿 dispatcher_sid 上行拍根（R25-A）。"""
         t = self._store.get_task(tid)
         if t is None:
             return
@@ -855,6 +885,8 @@ class HealthService:
         if kind == KIND_STALLED:
             # Req: F232（F52 平移）拍人摘要：正文自带末次活动证据
             body += self._stalled_activity_note(t)
+        if note:
+            body += f"\n{note}"
         if raw:
             flat = " ".join(str(raw).split())
             body += f"\n{_UNTRUSTED}\n{flat[:_RAW_MAX]}"

@@ -585,6 +585,10 @@ class TestComposeOptIn(unittest.TestCase):
     def setUp(self):
         self.home = harness.TempAgoraHome()
         self.addCleanup(self.home.cleanup)
+        # 门端 daemon env 可带 AGORA_MAIL_TERMINAL=abnormal（F237 旋钮）——钉缺省口径不入测
+        pin = mock.patch.dict(os.environ, {"AGORA_MAIL_TERMINAL": ""})
+        pin.start()
+        self.addCleanup(pin.stop)
 
     def _stack(self):
         stack = compose.V3Stack(self.home.path, oc=self._Oc(), gitx=_GitxStub(),
