@@ -42,7 +42,7 @@ goal 是 worker 的唯一指令。T7 驱动设计四原则：
 3. **窄**：单目标小步。e2e 全链的 goal 形态即范本："Create a file named X containing exactly one line: Y. Commit it with git."
 4. **状态驱动收尾**：验收＝服务侧状态＋git 事实＋消息库/文件事实，不依赖模型自述，不与 worker 自发续作竞速。
 
-5. **终态契约固定尾**：每个 goal 尾部内嵌三行——`终态纪律：完工必须 post(kind=done, body=<40位完整commit sha>)；受阻/超权必须 post(kind=question) 停手；done 前先跑评审环重建锚（.review-loop/.last-reviewed==HEAD＋.review-base 链根，F111）`；唤醒/催办类消息同样写死 40 位完整 sha，禁写"commit sha"（溯源：2026-12-01 ag-65c1da worker 完工静默 8min＋done 短 sha＋缺锚两连 bounce，T7 run7/16 同形态复发；用户裁定人工转全量）
+5. **终态契约固定尾**：每个 goal 尾部内嵌四行——`开工纪律：动工前先 post(kind=note, body=开工＋一句话计划)；终态纪律：完工必须 post(kind=done, body=<40位完整commit sha>)；受阻/超权必须 post(kind=question) 停手；done 前先跑评审环重建锚（.review-loop/.last-reviewed==HEAD＋.review-base 链根，F111）`；唤醒/催办类消息同样写死 40 位完整 sha，禁写"commit sha"（溯源：2026-12-01 ag-65c1da worker 完工静默 8min＋done 短 sha＋缺锚两连 bounce，T7 run7/16 同形态复发；用户裁定人工转全量）。开工行溯源：2026-12-03 ag-79ec8c worker 全程不调工具面长驻 dispatched（跳变唯一触发＝worker 首笔工具调用，serverv3.py:320），被 dispatcher 误读卡死取消于评审环中，ag-339264 重派重复劳动（用户裁定人工转全量）
 
 T7 排障志三轮自发性事故的教训（run7/16）：worker 会自发 done、自发抢跑——收尾判定只认状态与 git 事实；驳回下行后等 worker 消化完（会话 idle）再继续，同刻排队的指令曾诱发自发 done 竞速。
 
