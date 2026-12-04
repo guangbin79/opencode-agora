@@ -525,3 +525,100 @@ class TestApplyCli(unittest.TestCase):
         self.stub.idempotent = {"orch:p:b": "ag-200000"}; self.stub.tasks["ag-200000"] = {"state": "todo", "project_dir": "/x/R1", "after": []}
         r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
         self.assertEqual((r.returncode, read_sheet(self.stub, "p")["tasks"][1]["tid"], "after" in r.stderr), (3, "ag-200000", True))  # 回读不符
+
+
+W, D, G = "ses_w", "ses_d", "agorad"
+
+
+def msg(kind, task, frm, to, ts, body=""):  # Req: F246（view/messages 行投影同形）
+    return {"id": str(ts), "from": frm, "to": to, "kind": kind, "task": task, "ts": float(ts), "body": body}
+
+
+def bound_sheet(pred_state_note=None):  # Req: F246：a、b 两任务，b 串行于 a，均已绑定 tid
+    notes = (pred_state_note,) if pred_state_note else ("- 2026-12-04 10:12 裁决 | 示例",)
+    rows = ("| a | R1 | - | m | v.sh | ag-100001 |", "| b | R1 | - | m | v.sh | ag-100002 |")
+    return agora.parse_sheet(page(rows, ("| a | b | 串行 | ? |",), goals4()[:2], notes=notes))
+
+
+class TestBriefing(unittest.TestCase):
+    def test_pending_actions_rule(self):  # Req: F246
+        st = {"ag-000001": "running", "ag-000002": "running", "ag-000003": "running", "ag-000004": "running"}
+        msgs = [msg("question", "ag-000001", W, D, 10, "停手待裁"), msg("note", "ag-000001", W, D, 12, "仍在等"),
+                msg("question", "ag-000002", W, D, 10), msg("note", "ag-000002", D, W, 12, "答复"),
+                msg("verify", "ag-000003", W, D, 10, "make"), msg("verify_reject", "ag-000003", G, W, 12, "预检未过"),
+                msg("question", "ag-000004", W, D, 10), msg("result", "ag-000004", G, D, 12, "merged"),
+                msg("question", "ag-000001", W, "ses_other", 11, "给别人")]
+        self.assertEqual([x["tid"] for x in agora.pending_actions(msgs, st, [D])], ["ag-000001", "ag-000004"])
+        self.assertEqual(len(agora.pending_actions(msgs, st, None)), 3)
+        self.assertEqual(agora.pending_actions(msgs, dict(st, **{"ag-000001": "merged"}), [D]),
+                         [x for x in agora.pending_actions(msgs, st, [D]) if x["tid"] != "ag-000001"])
+
+    def test_ready_uses_server_release_set(self):  # Req: F246
+        def vt(state, reason=None): return {"ag-100001": {"state": state, "cancel_reason": reason}, "ag-100002": {"state": "todo"}}
+        sheets = {"p": bound_sheet()}
+        links = agora.sheet_links({"p.md": page(("| a | R1 | - | m | v.sh | ag-100001 |", "| b | R1 | - | m | v.sh | ag-100002 |"),
+                                                ("| a | b | 串行 | ? |",), goals4()[:2])})
+        self.assertEqual((links["ag-100002"]["label"], links["ag-100002"]["machine"]), ("b", True))
+        ready = lambda state, reason=None: agora.is_ready(links["ag-100002"], {"ag-100001": state, "ag-100002": "todo"}, vt(state, reason), sheets)
+        self.assertEqual((ready("merged"), ready("closed"), ready("cancelled"), ready("cancelled", "dependency_failed:a"), ready("blocked"), ready("running")),
+                         (True, True, True, False, False, False))
+
+    def test_order_violation_and_ack(self):  # Req: F246
+        st = {"ag-100001": "running", "ag-100002": "running"}
+        vtd = {"ag-100001": {}, "ag-100002": {}}
+        sheets = {"p": bound_sheet()}
+        rows = ("| a | R1 | - | m | v.sh | ag-100001 |", "| b | R1 | - | m | v.sh | ag-100002 |")
+        links = agora.sheet_links({"p.md": page(rows, ("| a | b | 串行 | ? |",), goals4()[:2])})
+        self.assertEqual([v["label"] for v in agora.order_violations(links, st, vtd, sheets)], ["b"])
+        ack = agora.parse_sheet(page(rows, ("| a | b | 串行 | ? |",), goals4()[:2],
+                                     notes=("- 2026-12-04 11:00 偏离 | a 未完就派了 b，接受",)))
+        self.assertEqual(agora.order_violations(links, st, vtd, {"p": ack}), [])
+        self.assertEqual(agora.order_violations(links, dict(st, **{"ag-100002": "todo"}), vtd, sheets), [])  # todo 不算在飞
+
+    def test_lineage_milestone_rowclass(self):  # Req: F246
+        board = {"tasks": {"ag-100001": {"worker_sid": "ses_w1", "dispatcher_sid": "ses_d", "state": "running", "last_seen": 900},
+                           "ag-100002": {"worker_sid": "ses_w2", "dispatcher_sid": "ses_w1", "state": "running", "last_seen": 100}}}
+        self.assertEqual(agora.lineage(board), {"ag-100001": None, "ag-100002": "ag-100001"})
+        msgs = [msg("note", "ag-100001", "ses_w1", "ses_d", 10, "关键节点: 四缺陷修完"), msg("milestone", "ag-100001", "gate", "ses_d", 20, "已入验证门"),
+                msg("note", "ag-100002", "ses_w2", "ses_d", 20, "普通备注")]
+        self.assertEqual((agora.latest_milestone(msgs, "ag-100001"), agora.latest_milestone(msgs, "ag-100002"), agora.latest_milestone(msgs, "ag-9")),
+                         ("已入验证门", "", ""))
+        self.assertEqual(agora.row_class("ag-100001", board["tasks"]["ag-100001"], set(), 1000),
+                         agora.status_view("ag-100001", board["tasks"]["ag-100001"], set(), 1000)["class"])
+        self.assertEqual(agora.row_class("ag-100002", board["tasks"]["ag-100002"], {"ag-100002"}, 1000), "stale_candidate")
+
+    def test_release_set_matches_server(self):  # Req: F246
+        src = (ROOT / "agorad" / "tasksvc.py").read_text(encoding="utf-8")
+        m = re.search(r"^_AFTER_OK\s*=\s*frozenset\(\{([^}]*)\}\)", src, re.M)
+        self.assertEqual(set(re.findall(r'"([a-z_]+)"', m.group(1))), set(agora._AFTER_OK))
+
+    def test_render_budget(self):  # Req: F246
+        row = lambda i: {"tid": "ag-%06d" % i, "state": "running", "cls": "fresh", "age": "1h", "milestone": "", "fails": 0,
+                         "waiting_on": None, "ready": False, "wave": None, "page": None, "label": None, "depth": 0}
+        m = {"ts": 0, "sids": ["ses_d"], "days": 7, "view_lag": "0s", "pool_active": 6, "events": [],
+             "actions": [{"kind": "question", "tid": "ag-%06d" % i, "age": "1m", "body": "x" * 200} for i in range(5)],
+             "inflight": [row(i) for i in range(100)], "sheets": [], "terminal": {"merged": 180, "cancelled": 22, "recent": [("ag-000001", "abc1234")]}}
+        out = agora.render_briefing(m)
+        self.assertLessEqual(len(out.splitlines()), 60)
+        self.assertLessEqual(len(out.encode("utf-8")), 6000)
+        self.assertIn("--full", out)
+        self.assertLessEqual(out.count("running"), 12)
+        self.assertEqual(out.count("merged 180"), 1)
+        self.assertGreater(len(agora.render_briefing(m, full=True).splitlines()), 60)
+
+    def test_cli_smoke_and_missing_view(self):  # Req: F246
+        stub = WikiStub(pages={"orch/p.md": page(ROWS_OK, RELS_OK, GOALS_OK)})
+        stub.board_full = {"buckets": {"已合并": [], "在飞": ["ag-abc123"], "失败": [], "阻塞": [], "已取消": []}, "forest": ["ag-abc123"],
+                           "tasks": {"ag-abc123": {"state": "running", "title": "t", "worker_sid": "ses_w", "dispatcher_sid": "ses_d", "last_seen": 0,
+                                                   "created": 0, "project_dir": "/x/RepoB", "in_gate": False, "model": "m", "delivery": None,
+                                                   "waiting_on": None, "review_fail_streak": 0}}, "events": []}
+        stub.doctor = {"stale_candidates": [], "models": [], "view_lag": "0s"}
+        home = mkhome(stub.port)
+        self.addCleanup(stub.srv.server_close)
+        d = home / "wiki" / "orch"                      # 页列表走 home/wiki 直读（服务 wiki 根同位），view/ 仍缺
+        d.mkdir(parents=True)
+        (d / "p.md").write_text(page(ROWS_OK, RELS_OK, GOALS_OK), encoding="utf-8")
+        r = run_cli(["briefing"], home)                 # home 下没有 view/：仍可运行
+        self.assertEqual((r.returncode, "在飞 (1)" in r.stdout, "gamma" in r.stdout, "Traceback" in r.stderr), (0, True, True, False))
+        self.assertIn("?", r.stdout)                    # view/ 缺失且明细也取不到的字段显示 ?，不崩
+        json.loads(run_cli(["briefing", "--json"], home).stdout)
