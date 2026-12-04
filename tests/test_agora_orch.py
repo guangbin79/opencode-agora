@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,12 +50,15 @@ def page(task_rows=(), rel_rows=(), goal_pairs=(), notes=("- 2026-12-04 10:12 �
 
 
 def run_cli(args, home, stdin=None, sid=None):  # Req: F242
+    # cwd＝当前目录（F245：TestApplyCli 类级 chdir 出 R1 仓夹具供 resolve_repo）；
+    # 其余用例对子进程 cwd 不敏感（lint 离线、写/读面走 AGORA_HOME＋stub）。
     env = dict(os.environ, AGORA_HOME=str(home))
+    env.pop("OPENCODE_SESSION_ID", None)  # sid=None＝无会话 id（前置用例确定性）
     if sid is not None:
         env["OPENCODE_SESSION_ID"] = sid
     return subprocess.run([sys.executable, str(ROOT / "agora"), *args],
                           capture_output=True, text=True, env=env,
-                          cwd=ROOT, input=stdin)
+                          cwd=os.getcwd(), input=stdin)
 
 
 ROWS_OK = ("| alpha | RepoA | src/a.cpp; src/a.h | m/flash | scripts/va.sh | - |",
@@ -169,6 +173,13 @@ class WikiStub:
         self.stale_hash = False
         self.board_full = {}
         self.doctor = {}
+        # F245 task_create 桩参数：fail_create_at＝本次 run 内第 n 次建单尝试
+        # 返回 fail_status；idempotent＝client_key → tid（命中直接返回、不计数）
+        self.fail_create_at = 0
+        self.fail_status = 500
+        self.idempotent = {}
+        self.create_attempts = 0
+        self.board_fail_status = 0  # F245：board {"task"} 读返回此状态（0＝不失效）
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -200,11 +211,23 @@ class WikiStub:
 
     def route(self, path, body):
         if path in ("wiki_read", "v3/wiki_read"):
+            self.create_attempts = 0  # apply 每轮以读页开场：建单计数归零
             if body["path"] not in self.pages:
                 return 404, {"error": "not found"}
             text = self.pages[body["path"]]
             h = hashlib.sha256(text.encode()).hexdigest()
             return 200, {"text": text, "hash": "0" * 64 if self.stale_hash else h}
+        if path in ("task_create", "v3/task_create"):
+            key = (body.get("execution") or {}).get("client_key")
+            if key in self.idempotent:
+                return 200, {"task": self.idempotent[key]}  # 幂等命中：不计次
+            self.create_attempts += 1
+            if self.fail_create_at and self.create_attempts == self.fail_create_at:
+                return self.fail_status, {"error": {"code": "denied", "message": "stub 拒绝"}}
+            tid = f"ag-10000{self.create_attempts}"
+            after = (body.get("execution") or {}).get("after")
+            self.tasks[tid] = {"state": "todo", "after": [after] if after else []}
+            return 200, {"task": tid}
         if path in ("wiki_write", "v3/wiki_write"):
             cur = self.pages.get(body["path"], "")
             eh = body.get("expected_hash")
@@ -221,6 +244,8 @@ class WikiStub:
             if body.get("view"):
                 return 200, self.board_full
             if body.get("task"):
+                if self.board_fail_status:  # 建单回读失效注入（R1 B1 锚）
+                    return self.board_fail_status, {"error": {"code": "internal", "message": "stub"}}
                 if body["task"] not in self.tasks:
                     return 404, {"error": "not found"}
                 return 200, {"task": self.tasks[body["task"]]}
@@ -423,3 +448,80 @@ class TestPlanCli(unittest.TestCase):
         json.loads(run_cli(["orch", "plan", "q", "--json"], home).stdout)
         self.assertEqual(run_cli(["orch", "plan", "q", "--brief", "--json"], home).returncode, 2)  # 评审环 R1：互斥
         self.assertFalse([q for q in stub.reqs if q["path"].startswith("v3/task")])
+
+
+class TestApplyModel(unittest.TestCase):
+    def test_order_intended_after_params(self):  # Req: F245
+        dia = ("| a | b | 依赖 | ? |", "| a | c | 依赖 | ? |", "| b | d | 依赖 | ? |", "| c | d | 依赖 | ? |")
+        s = agora.parse_sheet(page(rows4(), dia, goals4()))
+        o = agora.topo_order(s, ["d", "c", "b", "a"])
+        self.assertLess(o.index("a"), o.index("b")); self.assertLess(o.index("b"), o.index("d")); self.assertLess(o.index("c"), o.index("d"))
+        self.assertEqual((agora.intended_after(s, "b"), agora.intended_after(s, "d"), agora.intended_after(s, "a")), ("a", None, None))
+        sd = agora.parse_sheet(page(rows4(), dia + ("| a | b | 依赖 | ? |",), goals4()))
+        self.assertEqual(agora.intended_after(sd, "b"), "a")  # R1 B3：同种依赖重复行去重，after 不丢
+        tmp = Path(tempfile.mkdtemp()); (tmp / "R1").mkdir(); cwd = os.getcwd(); os.chdir(tmp)
+        self.addCleanup(shutil.rmtree, tmp, True)
+        try:
+            self.assertEqual(agora.resolve_repo("R1"), str(tmp / "R1"))
+            with self.assertRaises(agora.Fail): agora.resolve_repo("Nope")
+            s2 = agora.parse_sheet(page(("| a | R1 | - | m/flash | scripts/v.sh | - |", "| b | R1 | - | m/pro | pending | - |"),
+                                         ("| a | b | 依赖 | ? |",), goals4()[:2]))
+            self.assertEqual(agora.create_params(s2, "demo", "a", None),
+                             {"goal": s2["goals"]["a"], "execution": {"model": "m/flash", "project_dir": str(tmp / "R1"), "client_key": "orch:demo:a"}, "verify": {"cmd": "scripts/v.sh"}})
+            self.assertEqual(agora.create_params(s2, "demo", "b", "ag-aaaaaa"),
+                             {"goal": s2["goals"]["b"], "execution": {"model": "m/pro", "after": "ag-aaaaaa", "project_dir": str(tmp / "R1"), "client_key": "orch:demo:b"}, "verify": {"verify_pending": True}})
+        finally:
+            os.chdir(cwd)
+
+
+class TestApplyCli(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # F245：CLI 子进程按 cwd 解析 repo 列——类级 chdir 出带 R1 的临时仓夹具
+        cls._cwd0 = os.getcwd()
+        cls.work = Path(tempfile.mkdtemp())
+        (cls.work / "R1").mkdir()
+        os.chdir(cls.work)
+        cls.addClassCleanup(os.chdir, cls._cwd0)
+        cls.addClassCleanup(shutil.rmtree, cls.work, True)
+
+    def setUp(self):
+        self.stub = WikiStub(pages={"orch/p.md": page(("| a | R1 | - | m | v.sh | - |", "| b | R1 | - | m | v.sh | - |"), ("| a | b | 依赖 | ? |",), goals4()[:2])})
+        self.home = mkhome(self.stub.port)
+        self.addCleanup(self.stub.srv.server_close)  # 监听 socket 用毕即释（R2 B-F2 同形）
+
+    def creates(self):
+        return [q for q in self.stub.reqs if q["path"] == "v3/task_create"]
+
+    def test_dry_apply_rerun(self):  # Req: F245
+        dry = run_cli(["apply", "p", "--json"], self.home)
+        self.assertEqual((dry.returncode, self.creates()), (0, [])); self.assertEqual(json.loads(dry.stdout)[0]["execution"]["client_key"], "orch:p:a")
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="ses_me")
+        self.assertEqual((r.returncode, [q["headers"].get("X-Agora-Sid") for q in self.creates()]), (0, ["ses_me", "ses_me"]))
+        self.assertEqual(self.creates()[1]["body"]["execution"]["after"], "ag-100001")
+        self.assertEqual([t["tid"] for t in read_sheet(self.stub, "p")["tasks"]], ["ag-100001", "ag-100002"])
+        n = len(self.creates()); self.assertEqual(run_cli(["apply", "p", "--apply"], self.home, sid="ses_me").returncode, 0)
+        self.assertEqual(len(self.creates()), n)
+    def test_preconditions(self):  # Req: F245
+        self.assertEqual((run_cli(["apply", "p", "--apply"], self.home).returncode, self.creates()), (2, []))        # 无会话 id
+        self.assertEqual((run_cli(["apply", "p", "--apply", "--only", "b"], self.home, sid="s").returncode, self.creates()), (2, []))  # 前驱未建且不在范围内
+        self.assertEqual(run_cli(["apply", "p", "--apply", "--only", ""], self.home, sid="s").returncode, 2)   # R1 B2：空串拒
+        self.assertEqual(run_cli(["apply", "p", "--apply", "--only", ","], self.home, sid="s").returncode, 2)  # R1 B2：纯逗号拒
+        self.stub.pages["orch/p.md"] = page(("| a | R1 | - | m | v.sh | - |", "| b | R1 | - | m | v.sh | - |"), (), goals4()[:2])
+        self.assertEqual((run_cli(["apply", "p", "--apply"], self.home, sid="s").returncode, self.creates()), (2, []))  # 关系不完备
+    def test_readback_fail_never_exit2(self):  # Req: F245（R1 B1：建单后回读败照样回填退 3，不谎报未写入）
+        self.stub.board_fail_status = 500
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
+        self.assertEqual((r.returncode, [t["tid"] for t in read_sheet(self.stub, "p")["tasks"]]), (3, ["ag-100001", ""]))
+        self.assertIn("回读失败", r.stderr)
+    def test_failures_never_half_write(self):  # Req: F245
+        self.stub.fail_create_at = 1; self.stub.fail_status = 500
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
+        self.assertEqual((r.returncode, read_sheet(self.stub, "p")["tasks"][0]["tid"]), (2, ""))     # 首行即败：未写入
+        self.stub.fail_create_at = 2; self.stub.fail_status = 403
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
+        self.assertEqual((r.returncode, [t["tid"] for t in read_sheet(self.stub, "p")["tasks"]]), (3, ["ag-100001", ""]))  # 中途失败：a 已回填，b 未建
+        self.stub.fail_create_at = 0
+        self.stub.idempotent = {"orch:p:b": "ag-200000"}; self.stub.tasks["ag-200000"] = {"state": "todo", "project_dir": "/x/R1", "after": []}
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
+        self.assertEqual((r.returncode, read_sheet(self.stub, "p")["tasks"][1]["tid"], "after" in r.stderr), (3, "ag-200000", True))  # 回读不符

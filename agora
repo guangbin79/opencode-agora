@@ -1218,6 +1218,203 @@ def run_orch_plan(a):
     return 0 if m["complete"] else 1
 
 
+# --- apply（F245）：照单落账（顶层子命令——orch 族不碰账本的硬不变量，设计 §5.11） ---
+
+def topo_order(sheet, labels):
+    """labels 在依赖∪串行图上的拓扑序（只看两端都在子集内的边）；并列取
+    label 小的先（确定性）；成环 → ValueError（CLI 路径先经 lint E4 拦下）。"""
+    want = set(labels)
+    indeg, succ = {}, {}
+    for x, y in order_edges(sheet):
+        if x in want and y in want:
+            succ.setdefault(x, []).append(y)
+            indeg[y] = indeg.get(y, 0) + 1
+    q = sorted(lb for lb in want if not indeg.get(lb))
+    out = []
+    while q:
+        n = q.pop(0)
+        out.append(n)
+        for y in succ.get(n, ()):
+            indeg[y] -= 1
+            if not indeg[y]:
+                q.append(y)
+        q.sort()
+    if len(out) != len(want):
+        raise ValueError("E4: 依赖/串行关系成环，不能排序")
+    return out
+
+
+def intended_after(sheet, label):
+    """恰有一个「依赖」前驱时返回该前驱 label（after 只在单前驱时下发，
+    设计 §5.6：多前驱不下发，由简报「可派」标记保障）；前驱按去重集合计
+    ——同种关系重复行 lint 判无害，不得令 after 静默丢失。"""
+    preds = {r["a"] for r in sheet["relations"]
+             if r["kind"] == "依赖" and r["b"] == label}
+    return preds.pop() if len(preds) == 1 else None
+
+
+def resolve_repo(repo):
+    """repo 列 → 绝对路径：绝对路径直接用（须存在）；相对名先「当前目录/
+    <repo>」再「父目录/<repo>」（同级仓拓扑，设计 §5.6），都不存在 → Fail
+    并提示写绝对路径。"""
+    p = Path(repo)
+    if p.is_absolute():
+        if not p.is_dir():
+            raise Fail(f"仓目录不存在: {repo}（可写绝对路径）")
+        return str(p)
+    base = Path.cwd()
+    for c in (base / p, base.parent / p):
+        if c.is_dir():
+            return str(c)
+    raise Fail(f"仓目录不存在: {repo}（已试 {base / p} 与 {base.parent / p}，可写绝对路径）")
+
+
+def create_params(sheet, page, label, after_tid):
+    """task_create 请求体（nested DTO）：只带非空字段（None 不入体），不传
+    title/delivery（列外参数走 MCP，设计 §5.6）；client_key＝orch:<page>:
+    <label>（服务端幂等键，重跑不出重复任务）。"""
+    row = next(t for t in sheet["tasks"] if t["label"] == label)
+    execution = {"model": row["model"], "project_dir": resolve_repo(row["repo"]),
+                 "client_key": f"orch:{page}:{label}"}
+    if after_tid:
+        execution["after"] = after_tid
+    return {"goal": sheet["goals"][label],
+            "execution": {k: v for k, v in execution.items() if v},
+            "verify": {"verify_pending": True} if row["verify"] == "pending"
+                      else {"cmd": row["verify"]}}
+
+
+def task_after(tid):
+    """建单回读：/v3/board 权威明细的 after（权威形态可能为串或列表，归一
+    成列表）；404 → Fail。"""
+    base, token = discover()
+    try:
+        t = _call(base, token, "/v3/board", {"task": tid})["task"]
+    except Fail as e:
+        if getattr(e, "status", None) == 404:
+            raise Fail(f"建单回读失败，任务不存在: {tid}") from None
+        raise
+    a = t.get("after")
+    return [a] if isinstance(a, str) else list(a or [])
+
+
+def run_apply(a):
+    """agora apply <page> [--apply] [--only a,b] [--json]：照单建单＋回填
+    tid＋回读核对 after。缺省 dry-run 只打印每行请求体（不联网建单）。
+    --apply 前置（任一不满足 → Fail 零写入退出 2）：会话 id、lint 无
+    error、关系完备、范围内每行的「依赖」前驱已回填或在范围内（--only 对
+    未建前驱封闭）。--apply 按拓扑序逐行 POST /v3/task_create（头带
+    X-Agora-Sid），逐行回读核对 after；失败即停——首行未写入原样抛（退
+    出 2），已有写入回填已建行返回 3；after 不符照样回填（让单反映真实）
+    返回 3；重跑跳过已回填行（client_key 幂等兜底不产生重复任务）。"""
+    sid = os.environ.get("OPENCODE_SESSION_ID") or ""
+    if a.apply and not sid:
+        raise Fail("--apply 需要会话 id（OPENCODE_SESSION_ID）")
+    page = _orch_page(a.page)
+    text, h = wiki_read_page(page)
+    sheet = parse_sheet(text)
+    findings = lint_sheet(sheet)
+    if any(f["level"] == "error" for f in findings):
+        print(render_findings(findings))
+        raise Fail("编排单有 lint error，先修单再 apply")
+    try:
+        complete = plan_model(sheet, 0)["complete"]
+    except ValueError as e:  # 成环（lint E4 已拦，纯函数契约自守）
+        raise Fail(str(e)) from None
+    if not complete:
+        raise Fail("关系不完备（有待判任务对）：先 orch plan 处理待判对")
+    tids = {t["label"]: t["tid"] for t in sheet["tasks"]}
+    preds_of = {t["label"]: set() for t in sheet["tasks"]}
+    for r in sheet["relations"]:
+        if r["kind"] == "依赖" and r["b"] in preds_of:
+            preds_of[r["b"]].add(r["a"])  # 去重口径（同种重复行 lint 判无害）
+    if a.only is not None:
+        scope = [x.strip() for x in a.only.split(",") if x.strip()]
+        if not scope:  # 空串/纯逗号拒（防脚本拼参意外全量落账或静默空跑）
+            raise Fail("--only 无有效 label")
+    else:
+        scope = [t["label"] for t in sheet["tasks"]]
+    bad = [x for x in scope if x not in tids]
+    if bad:
+        raise Fail(f"页内无此任务行: {', '.join(bad)}")
+    for lb in scope:
+        for p in sorted(preds_of[lb]):
+            if not tids.get(p) and p not in scope:
+                raise Fail(f"{lb} 的依赖前驱 {p} 未建且不在 --only 范围内"
+                           "（--only 须对未建依赖前驱封闭）")
+    todo = [lb for lb in scope if not tids[lb]]
+    multi = [lb for lb in todo if len(preds_of[lb]) > 1]
+    if multi:  # 多前驱不下发 after（设计 §5.6），dry-run 即明示
+        print(f"多前驱，派发前核对可派: {', '.join(multi)}", file=sys.stderr)
+
+    def after_of(lb, new):
+        p = intended_after(sheet, lb)
+        return (tids.get(p) or new.get(p)) if p else None
+
+    order = topo_order(sheet, todo)
+    if not a.apply:
+        bodies = [create_params(sheet, a.page, lb, after_of(lb, {}))
+                  for lb in order]
+        if a.json:
+            print(json.dumps(bodies, ensure_ascii=False))
+        else:
+            for b in bodies:
+                print(json.dumps(b, ensure_ascii=False))
+        return 0
+    base, token = discover()
+    new, problem = {}, None
+    for i, lb in enumerate(order):
+        try:
+            r = _call(base, token, "/v3/task_create",
+                      create_params(sheet, a.page, lb, after_of(lb, new)),
+                      headers={"X-Agora-Sid": sid})
+            tid = r.get("task") if isinstance(r, dict) else None
+            if not tid:  # 坏响应形态＝同途建单失败（不裸 KeyError 冒泡）
+                raise Fail(f"建单响应缺 task 号: {str(r)[:200]}")
+        except (Fail, Transient) as e:
+            print(f"{lb}: 失败（{e}）")
+            for rest in order[i + 1:]:
+                print(f"{rest}: 未处理")
+            if not new:  # 一行都没写入：零写入语义，原样抛出（退出 2）
+                raise
+            problem = f"{lb}: 建单被拒（{e}）"
+            break
+        try:
+            want, got = after_of(lb, new), task_after(tid)
+        except (Fail, Transient) as e:
+            # 任务已建：回读败也照样回填（不谎报未写入），失败即停退 3
+            new[lb] = tid
+            print(f"{lb}: {tid} 已回填（after 回读失败: {e}）")
+            for rest in order[i + 1:]:
+                print(f"{rest}: 未处理")
+            problem = f"{lb}: 建单后回读失败（{e}）"
+            break
+        new[lb] = tid
+        if want and got != [want]:
+            # 幂等命中但单后来改过关系——服务端改不了 after：照样回填让单
+            # 反映真实，提示改串行或取消重建（设计 §5.6）
+            print(f"{lb}: after 回读不符（期望 [\"{want}\"]，实际 {got}）——"
+                  "服务端不能改 after：把这条关系改成串行，或取消该任务重建",
+                  file=sys.stderr)
+            problem = f"{lb}: after 回读不符"
+            print(f"{lb}: {tid} 已回填（after 不符）")
+        else:
+            print(f"{lb}: {tid} 已建并回填")
+    if new:
+        for lb, tid in new.items():
+            text = set_tid(text, lb, tid)
+        try:
+            wiki_write_page(page, text, "overwrite", h)
+        except (Fail, Transient) as e:  # 任务已建但单未回填：如实改报退 3（重跑幂等领回）
+            print(f"单上回填写入失败（{e}）——已建 {len(new)} 单"
+                  f"（{' '.join(new.values())}），单上未回填", file=sys.stderr)
+            return 3
+    if problem:
+        print(problem, file=sys.stderr)
+        return 3
+    return 0
+
+
 def _orch_parsers(sub) -> None:
     """orch 族 CLI（F242 起步只挂 lint）：编排计划助手——后续 plan/relate/
     bind/note 等子命令在此追加（写面见设计 §5.8）。"""
@@ -1487,6 +1684,22 @@ def _parser():
     rv.add_argument("task_id", metavar="task-id",
                     help="任务 id（ag-xxxxxx 或历史 task-/gt-xxxxxx）")
     rv.set_defaults(fn=run_reverify)
+    app = sub.add_parser(
+        "apply", help="照单落账：按编排单批量建单＋回填 tid＋回读核对 after（缺省 dry-run）",
+        description="照单落账（F245，放顶层——orch 族不碰账本）：按 wiki 编排单"
+                    "的任务表逐行建单（POST /v3/task_create，头带 X-Agora-Sid 归"
+                    "属本会话）、tid 回填单上、逐行回读 /v3/board 核对 after。"
+                    "缺省 dry-run 只打印每行请求体；--apply 才真建。前置：会话"
+                    "id、lint 无 error、关系完备、--only 对未建依赖前驱封闭。",
+        epilog="退出码：0＝成功；2＝前置失败/CAS 或建单被拒（未写入）；\n"
+               "3＝已写入但没干净完成（中途被拒/after 回读不符——读逐行状态，\n"
+               "处理后重跑，已回填的行会跳过）",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    app.add_argument("page", metavar="page", help="编排单页名（不带 orch/ 前缀与 .md）")
+    app.add_argument("--apply", action="store_true", help="真建单（缺省 dry-run 只打印请求体）")
+    app.add_argument("--only", metavar="a,b", help="只建这些 label（逗号分隔；须对未建依赖前驱封闭）")
+    app.add_argument("--json", action="store_true", help="机器可读 JSON 形态（dry-run 请求体列表）")
+    app.set_defaults(fn=run_apply)
     _cutover_parsers(sub)
     _ledger_parsers(sub)
     _orch_parsers(sub)
