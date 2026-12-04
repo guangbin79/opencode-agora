@@ -675,14 +675,17 @@ class TestBriefing(unittest.TestCase):
             m = agora.briefing_model(None, 7, 1000.0)
         finally:
             agora.fetch_full_board, agora._call = fb, call
-        self.assertEqual((m["view_lag"], m["events"], m["inflight"]), ("?", [], []))  # null tasks/buckets、null ts、异形 stale 全容忍
-        board2 = {"buckets": {"已合并": [], "在飞": ["t1"], "失败": [], "阻塞": [], "已取消": []}, "forest": [], "tasks": {"t1": {"created": "x"}}, "events": []}
+        self.assertEqual((m["view_lag"], m["inflight"]), ("?", []))  # null tasks/buckets、异形 stale 全容忍
+        self.assertEqual(m["events"], [{"age": "16m", "task": "t", "note": "escalate"}])  # 合法事件存活（ts:null 被滤，回灌不丢 events 键）
+        board2 = {"buckets": {"已合并": [], "在飞": ["t1"], "失败": [], "阻塞": [], "已取消": []},
+                  "forest": [], "events": [],
+                  "tasks": {"t1": {"state": "running", "created": float("inf"), "worker_sid": "w"}}}
         agora.fetch_full_board = lambda: board2
         try:
             m2 = agora.briefing_model(None, 7, 1000.0)
         finally:
             agora.fetch_full_board = fb
-        self.assertEqual((m2["inflight"][0]["state"], m2["inflight"][0]["cls"]), ("?", None))  # 行缺 state：不判读不崩
+        self.assertEqual((m2["inflight"][0]["state"], m2["inflight"][0]["cls"], m2["inflight"][0]["age"]), ("running", "busy_round", "16m"))  # created=±inf 收口不崩、缺 title/last_seen 走既有判读
         ghost = agora.sheet_links({"p.md": page(("| a | R1 | - | m | v.sh | ag-100001 |",), ("| a | ghost | 串行 | ? |",), goals4()[:1])})
         self.assertEqual((ghost["ag-100001"]["machine"], ghost["ag-100001"]["wave"]), (True, None))  # ghost 后继：降级不给波号
         home = Path(tempfile.mkdtemp())

@@ -1644,8 +1644,9 @@ def _fmt_lag(v):
 
 
 def _num(v):
-    """数值收口：int/float（非 nan）原样，否则 0（服务端形态偏移防线）。"""
-    return v if isinstance(v, (int, float)) and v == v else 0
+    """数值收口：有限 int/float 原样，否则 0（nan 比较自斥、±inf 越界——
+    json.loads 会把裸 Infinity 解析成 float，下游 int() 崩简报）。"""
+    return v if isinstance(v, (int, float)) and v == v and -1e308 < v < 1e308 else 0
 
 
 def briefing_model(sids, days, now):
@@ -1662,7 +1663,7 @@ def briefing_model(sids, days, now):
     links = sheet_links({p: t for p, _, t in pages})
     tasks = board.get("tasks") or {}
     buckets = board.get("buckets") or {}
-    board = {"tasks": tasks, "buckets": buckets}  # 归一化后回灌：task_states/lineage/pool_active 同享 null 防线
+    board = {"tasks": tasks, "buckets": buckets, "events": board.get("events") or []}  # 归一化回灌：events 键随行（丢失＝升级事件静默清零）
     states = task_states(board)
     stale = {x[0] for x in (doc.get("stale_candidates") or [])
              if isinstance(x, (list, tuple)) and x}  # 形态偏移防线：元素非序列/空序列不入集
