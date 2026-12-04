@@ -1124,17 +1124,32 @@ class TestLaneResources(_Base):  # Req: F206 F116 门级真闸（v2 GateResource
         self.assertFalse(proj["waiting"])
         self.assertIn("acquired_at", proj)
 
-    def test_watchdog_budget_starts_after_acquire(self):  # f
+    def test_watchdog_budget_starts_after_acquire(self):  # f  Req: F248
         self._seed_lr("ag-lr3", "/repoA-lr")
         self._seed_lr("ag-lr4", "/repoB-lr")
         self._gate(1, self._block_runner(["/tmp/envs/ag-lr3"]))
+        orig_run = self.gate._run
+
+        def stub_body(tid, t):
+            if tid == "ag-lr4":
+                return "green"  # 门体桩立返——获锁后 overrun 路径不存在
+            return orig_run(tid, t)
+
+        self.gate._run = stub_body
         box1, th1 = self._run_async("ag-lr3")
-        _wait_until(lambda: self.runner_calls)
+        self.assertTrue(_wait_until(lambda: self.runner_calls),
+                        "ag-lr3 应先进门跑 verify")
         # deadline=0.5s 但 ag-lr4 需排队 >0.5s——排队不占预算则不得 overrun
         box2, th2 = self._run_async("ag-lr4", deadline=0.5)
-        time.sleep(0.8)
-        self.assertTrue((self.gate.lane_projection("ag-lr4") or {})
-                        .get("waiting"), "ag-lr4 应仍在排队")
+        self.assertTrue(_wait_until(lambda: (self.gate.lane_projection(
+            "ag-lr4") or {}).get("waiting")),
+            "ag-lr4 应仍在排队")
+        entered = time.monotonic()  # 已入队——自此真实过 deadline 再断言
+        self.assertTrue(_wait_until(
+            lambda: time.monotonic() - entered > 0.5),
+            "ag-lr4 排队须真实超过 deadline")
+        self.assertNotIn("gate_overrun", self.events("ag-lr4"),
+                         "排队超 deadline 不计预算——此刻不得 overrun")
         self.gate_release.set()
         th1.join(10)
         th2.join(10)
