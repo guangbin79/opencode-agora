@@ -642,7 +642,7 @@ def upsert_relation(text, a, kind, b, reason):
     ## goals 之前，没有 goals 则插在 ## 留痕 之前，都没有则追加到末尾。"""
     if kind == "独立" and b < a:
         a, b = b, a
-    row = f"| {a} | {b} | {kind} | {reason} |"
+    row = "| " + " | ".join(_esc_cell(c) for c in (a, b, kind, reason)) + " |"
     pair = frozenset((a, b))
     lines = text.split("\n")
     head = next((i for i, l in enumerate(lines)
@@ -683,6 +683,8 @@ def set_tid(text, label, tid):
         raise ValueError(f"无机读块，不能回填: {label}")
     for i in range(beg + 1, end):
         cells = _row_cells(lines[i])
+        if cells == list(_TASK_COLS):
+            continue  # 表头行（任务恰名 label 时勿把 tid 写进页头）
         if len(cells) == len(_TASK_COLS) and cells[0] == label:
             cells[5] = tid
             lines[i] = "|" + "|".join(f" {_esc_cell(c)} " for c in cells) + "|"
@@ -745,6 +747,12 @@ def run_orch_new(a):
     用 expected_hash＝空串 sha（CAS 建页），dispatcher 取会话 id 缺省 未知。"""
     if a.from_ not in (None, "-"):
         raise Fail("--from 仅支持 -（stdin 整页）")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", a.topic):
+        raise Fail(f"topic 须为小写短名（[a-z0-9][a-z0-9-]{{0,39}}）: {a.topic}")
+    if not re.fullmatch(r"[0-9]{8}", a.date):
+        raise Fail(f"--date 须为 YYYYMMDD: {a.date}")
+    if "\n" in (a.title or "") or "\r" in (a.title or ""):
+        raise Fail("title 须单行")
     page = f"orch/{a.topic}-{a.date}"
     if page_exists(page):
         raise Fail(f"页已存在: {page}")
@@ -780,9 +788,11 @@ def run_orch_relate(a):
         if not (a.a and a.kind and a.b):
             raise Fail("用法: orch relate <page> <a> <依赖|串行|独立> <b> [理由] | --from -")
         rows = [(a.a, a.kind, a.b, a.reason)]
-    for _, kind, _, _ in rows:
+    for x, kind, y, why in rows:
         if kind not in _REL_KINDS:
             raise Fail(f"关系值非法: {kind}（{'/'.join(_REL_KINDS)}）")
+        if any("\n" in f or "\r" in f for f in (x, y, why)):
+            raise Fail("关系字段须单行")
     text, h = wiki_read_page(page)
     for x, kind, y, why in rows:
         text = upsert_relation(text, x, kind, y, why)
@@ -816,6 +826,8 @@ def run_orch_note(a):
     """agora orch note：留痕一行（append＋CAS，恒为文件尾）；E11 拒写退出 2。"""
     page = _orch_page(a.page)
     text, h = wiki_read_page(page)
+    if "\n" in a.text or "\r" in a.text:
+        raise Fail("留痕正文须单行")
     try:
         append = with_note(text, note_line(a.type, a.text, time.time()))
     except ValueError as e:
