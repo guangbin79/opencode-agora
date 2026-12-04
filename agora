@@ -416,7 +416,7 @@ def parse_sheet(text: str) -> dict:
     """
     lines = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     sheet = {"has_block": False, "tasks": [], "relations": [], "goals": {},
-             "notes": [], "sections": [], "errors": []}
+             "notes": [], "sections": [], "body_secs": [], "errors": []}
     errors = sheet["errors"]
     begins = [i for i, l in enumerate(lines) if l.strip() == _ORCH_BEGIN]
     ends = [i for i, l in enumerate(lines) if l.strip() == _ORCH_END]
@@ -450,8 +450,12 @@ def parse_sheet(text: str) -> dict:
     cur, bodies = None, {}
     for i, l in enumerate(lines):
         if l.startswith("## "):  # 节标题全页收集（块内标题也算，F247 补遗2）
-            cur = l[3:].strip()
-            sheet["sections"].append(cur)
+            name = l[3:].strip()
+            sheet["sections"].append(name)
+            if blocked[i]:
+                continue  # 块内标题不入写入面：E11/with_note 末节判定只看块外节（评审环 R1）
+            sheet["body_secs"].append(name)
+            cur = name
             bodies[cur] = []
         elif not blocked[i] and cur is not None:
             bodies[cur].append(l)
@@ -560,7 +564,7 @@ def lint_sheet(sheet: dict) -> list:
                 queue.append(b)
     if counts and seen < len(indeg):
         add("E4", "error", "依赖/串行关系成环")
-    if sheet["has_block"] and "留痕" in sheet["sections"] and sheet["sections"][-1] != "留痕":
+    if sheet["has_block"] and "留痕" in sheet["body_secs"] and sheet["body_secs"][-1] != "留痕":
         add("E11", "error", "机读单的 ## 留痕 不是末节")
     stamps = []
     for n in sheet["notes"]:
@@ -740,7 +744,7 @@ def with_note(text, line):
     pre = "" if text.endswith("\n") else "\n"
     if _ORCH_BEGIN not in text:
         return pre + line + "\n"
-    secs = parse_sheet(text)["sections"]
+    secs = parse_sheet(text)["body_secs"]  # 块内标题不参与末节判定（评审环 R1）
     if "留痕" in secs:
         if secs[-1] != "留痕":
             raise ValueError("E11: 机读单的 ## 留痕 不是末节，拒写")
@@ -1263,28 +1267,36 @@ def review_model(sheet, vt, now):
     for t in sheet["tasks"]:
         if not t["tid"]:
             continue
-        v = vt.get(t["tid"])
-        state = (v or {}).get("state") or ""
-        result = state if state in TERMINAL else ("?" if v is None else "进行中")
-        created = _num((v or {}).get("created_ms")) / 1000
-        delivery = (v or {}).get("delivery") or {}
-        if v is None:
+        row = vt.get(t["tid"]) or {}
+        state = row.get("state") or ""
+        result = state if state in TERMINAL else ("?" if vt.get(t["tid"]) is None else "进行中")
+        # view 件＝dataclass 全字段（*_ms 毫秒）；/v3/board 明细行（adapter
+        # task_row_detail）＝created/updated/delivery.delivered_at 秒——两种形状
+        # 都认；created 缺席 → 历时未知写 ?，不从 0 起算（评审环 R1 ocr）
+        ms, sec = row.get("created_ms"), row.get("created")
+        created = _num(ms) / 1000 if ms is not None else (_num(sec) if sec is not None else None)
+        delivery = row.get("delivery") if isinstance(row.get("delivery"), dict) else {}
+        if vt.get(t["tid"]) is None or created is None:
             dur, done = "?", False
         else:
-            if delivery.get("delivered_at_ms"):
-                end = delivery["delivered_at_ms"] / 1000
+            d_ms, d_s = delivery.get("delivered_at_ms"), delivery.get("delivered_at")
+            if d_ms is not None:
+                end = _num(d_ms) / 1000
+            elif d_s is not None:
+                end = _num(d_s)  # 明细行秒键
             elif state in TERMINAL:
-                end = _num(v.get("updated_ms")) / 1000
+                u = row.get("updated_ms")
+                end = _num(u) / 1000 if u is not None else _num(row.get("updated"))
             else:
-                end = now  # now 已是秒；*_ms 才需 /1000
+                end = now  # now 已是秒
             lap = max(0.0, end - created)
             dur, secs = fmt_duration(lap), secs + [lap]
             if result not in TERMINAL:
                 done = False
         rows.append({"label": t["label"], "wave": waves.get(t["label"], 0), "result": result,
-                     "duration": dur, "fails": (v or {}).get("fail_streak"),
-                     "gate_fails": ((v or {}).get("gate") or {}).get("review_fail_streak"),
-                     "rebased": bool((v or {}).get("rebased_from"))})
+                     "duration": dur, "fails": row.get("fail_streak"),
+                     "gate_fails": (row.get("gate") or {}).get("review_fail_streak") if isinstance(row.get("gate"), dict) else None,
+                     "rebased": bool(row.get("rebased_from"))})
     counts = {"merged": 0, "closed": 0, "cancelled": 0, "blocked": 0, "在飞": 0}
     for r in rows:
         counts[r["result"] if r["result"] in counts else "在飞"] += 1
@@ -1346,7 +1358,7 @@ def run_orch_review(a):
         if t["tid"]:
             vt[t["tid"]] = _view_row(t["tid"], cache)  # view 件缺→回退一次权威明细，再缺→None（行写 ?）
     if not vt:
-        print("无可复盘")
+        print(json.dumps({"error": "无可复盘"}, ensure_ascii=False) if a.json else "无可复盘")
         return 1
     m = review_model(sheet, vt, time.time())
     print(json.dumps(m, ensure_ascii=False) if a.json else render_review(m))

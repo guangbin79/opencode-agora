@@ -766,6 +766,15 @@ class TestWhyAndReview(unittest.TestCase):
                          ({"merged": 1, "closed": 0, "cancelled": 1, "blocked": 0, "在飞": 1}, None, "2h46m", 1))
         self.assertEqual(m["pairs"], [("alpha", "beta")])
         self.assertTrue(all(k in agora.render_review(m) for k in ("计划波", "被门 rebase", "判为独立")))
+        # 评审环 R1（ocr）：/v3/board 明细行＝秒键形状，duration 照算；created 缺席 → "?"
+        det = agora.review_model(s, dict(vt, **{"ag-100003": {"state": "running", "created": 300.0}}), 10000)
+        self.assertEqual(det["rows"][2]["duration"], "2h41m")  # (10000-300)s
+        unk = agora.review_model(s, {"ag-100001": vt["ag-100001"], "ag-100002": vt["ag-100002"],
+                                     "ag-100003": {"state": "running"}}, 10000)
+        self.assertEqual((unk["rows"][2]["result"], unk["rows"][2]["duration"]), ("进行中", "?"))
+        inf = agora.review_model(s, dict(vt, **{"ag-100001": {"state": "merged", "created_ms": 0,
+                                                              "delivery": {"delivered_at_ms": float("inf")}}}), 10000)
+        self.assertEqual(inf["rows"][0]["duration"], "0m")  # R1：inf 过 _num 收口不炸
 
     def test_cli_why_review(self):  # Req: F247
         stub = WikiStub(pages={"orch/p.md": page(("| alpha | RepoA | - | m | v.sh | ag-100001 |",), (), GOALS_OK[:1])})
@@ -785,6 +794,7 @@ class TestWhyAndReview(unittest.TestCase):
         stub.pages["orch/q.md"] = page(ROWS_OK[:1], (), GOALS_OK[:1])  # 没有已绑定任务
         self.assertEqual(run_cli(["orch", "review", "q"], home).returncode, 1)
         self.assertEqual(run_cli(["orch", "review", "nope"], home).returncode, 2)
+        json.loads(run_cli(["orch", "review", "q", "--json"], home).stdout)["error"]  # R1（ocr）：--json 恒机读
 
 
 class TestTask6Addendum(unittest.TestCase):
@@ -793,6 +803,13 @@ class TestTask6Addendum(unittest.TestCase):
             "<!-- orch:begin -->", "<!-- orch:begin -->\n## 块内说明"))
         self.assertEqual(s["sections"][:2], ["块内说明", "goals"])
         self.assertEqual(s["tasks"][0]["label"], "alpha")  # 块内表格解析不受影响
+        self.assertEqual(s["body_secs"], ["goals", "留痕"])  # 写入面只看块外节
+        # R1（B册）：只有块内标题的单，with_note 照旧连节追加（块内标题不触发 E11 误拒）
+        only = "<!-- orch:begin -->\n## 块内说明\n" + _HEAD + "\n" + ROWS_OK[0] + "\n<!-- orch:end -->\n"
+        s2 = agora.parse_sheet(only)
+        self.assertEqual((s2["sections"], s2["body_secs"]), (["块内说明"], []))
+        line = agora.note_line("复盘", "x", 1796350320)
+        self.assertEqual(agora.with_note(only, line), "\n## 留痕\n" + line + "\n")
 
     def test_sub_wave_two_level_priority(self):  # Req: F247（补遗5：传递后继数先于直接后继数）
         dia = ("| p | x | 依赖 | ? |", "| x | y | 依赖 | ? |", "| y | z | 依赖 | ? |",   # p 传递后继 3、直接 1
