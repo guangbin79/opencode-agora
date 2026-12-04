@@ -84,6 +84,17 @@ class TestParse(unittest.TestCase):
         self.assertEqual((s["has_block"], s["tasks"], s["relations"], s["goals"]), (False, [], [], {}))
         self.assertEqual(agora.tids_in_text("# x\nag-abc123 和 ag-def456，不是 ag-后续单"), ["ag-abc123", "ag-def456"])
 
+    def test_fenced_example_block_is_not_a_sheet(self):  # Req: F249
+        example = ("```markdown\n<!-- orch:begin -->\n" + _HEAD + "\n"
+                   "| s1 | R | - | m | v | - |\n| s2 | R | - | m | v | - |\n"
+                   "| s3 | R | - | m | v | - |\n<!-- orch:end -->\n示例引 ag-def456\n```\n")
+        text = example + "\n" + page(ROWS_OK[:1], (), GOALS_OK[:1]) + "正文提 ag-abc123\n"
+        s = agora.parse_sheet(text)
+        self.assertEqual((s["has_block"], [t["label"] for t in s["tasks"]]), (True, ["alpha"]))  # 围栏内三行「未建」不入单
+        self.assertEqual(agora.tids_in_text(text), ["ag-abc123"])  # 围栏内 tid 不算引用，围栏外照常
+        s2 = agora.parse_sheet(example + "散文单：ag-def456 merged\n")
+        self.assertEqual((s2["has_block"], s2["tasks"]), (False, []))  # 设计文档式围栏示例不认成机读单
+
     def test_crlf_bom_spaces_escapes_unicode(self):  # Req: F242
         row = "| alpha | 仓 A | src/甲 b.cpp \\|x  | m/flash | scripts/va.sh  | - |"
         txt = "\ufeff" + page((row,), (), GOALS_OK[:1]).replace("\n", "\r\n")
@@ -180,6 +191,8 @@ class WikiStub:
         self.idempotent = {}
         self.create_attempts = 0
         self.board_fail_status = 0  # F245：board {"task"} 读返回此状态（0＝不失效）
+        self.full_fail_status = 0   # F249（可选9）：board {"view": "full"} 读返回此状态
+        self.events = {}            # F249：task 事件链（tid → [{"event", "ts"}, …]）
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -242,13 +255,16 @@ class WikiStub:
             return 200, {"ok": True}
         if path in ("board", "v3/board"):
             if body.get("view"):
+                if self.full_fail_status:
+                    return self.full_fail_status, {"error": {"code": "internal", "message": "stub"}}
                 return 200, self.board_full
             if body.get("task"):
                 if self.board_fail_status:  # 建单回读失效注入（R1 B1 锚）
                     return self.board_fail_status, {"error": {"code": "internal", "message": "stub"}}
                 if body["task"] not in self.tasks:
                     return 404, {"error": "not found"}
-                return 200, {"task": self.tasks[body["task"]]}
+                return 200, {"task": self.tasks[body["task"]],
+                             "events": self.events.get(body["task"], [])}
         if path in ("doctor", "v3/doctor"):
             return 200, self.doctor
         return 404, {"error": "not found"}
@@ -432,6 +448,33 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(agora.pool_active(board, "s"), 1)
         self.assertEqual(agora.pool_active(board, "other"), 0)
 
+    def test_classify_pairs_transitive_judged(self):  # Req: F249（可选5）：链上顺序传导即已判
+        six = tuple(f"| {lb} | R1 | docs/x.md | m | v.sh | - |" for lb in "abcdef")
+        dia = tuple(f"| {x} | {y} | 依赖 | ? |" for x, y in zip("abcde", "bcdef"))
+        goals = tuple((lb, tail("t")) for lb in "abcdef")
+        s = agora.parse_sheet(page(six, dia, goals))
+        got = {(p["a"], p["b"]): p for p in agora.classify_pairs(s)}
+        self.assertEqual(sorted(k for k, p in got.items() if p["detail"] == "经由链上顺序传导"),
+                         [("a", "c"), ("a", "d"), ("a", "e"), ("a", "f"), ("b", "d"),
+                          ("b", "e"), ("b", "f"), ("c", "e"), ("c", "f"), ("d", "f")])  # 只声明了相邻五对
+        m = agora.plan_model(s, 6)
+        self.assertEqual((m["pending"], m["complete"]), (0, True))  # 十对不再报「冲突·待定向」
+        s2 = agora.parse_sheet(page(six + ("| g | R1 | docs/x.md | m | v.sh | - |",), dia,
+                                    goals + (("g", tail("t")),)))
+        self.assertEqual(agora.plan_model(s2, 6)["pending"], 6)  # 链外任务不传导，仍待处理
+
+    def test_impact_rows_sorted_by_wave(self):  # Req: F249（可选7）：后继按波号升序
+        dia = ("| z | y | 依赖 | ? |", "| y | x | 依赖 | ? |")
+        s = agora.parse_sheet(page(tuple(f"| {lb} | R | - | m | v.sh | - |" for lb in "xyz"),
+                                   dia, tuple((lb, tail("t")) for lb in "xyz")))
+        rows = agora._impact_rows(agora.plan_model(s, 0), s, "z", {})
+        self.assertEqual([(r["label"], r["wave"]) for r in rows], [("y", 2), ("x", 3)])  # 旧码字典序给 x 在前
+
+    def test_plan_pool_active_display(self):  # Req: F249（可选8）：波次节印本池活动（--capacity 覆盖也显实际值）
+        s = agora.parse_sheet(page(rows4(), ("| a | b | 串行 | ? |",), goals4()))
+        self.assertIn("本池活动 4/6", agora.render_plan(agora.plan_model(s, 6, 4)))
+        self.assertIn("本池活动 ?/6", agora.render_plan(agora.plan_model(s, 6, None)))
+
 
 class TestPlanCli(unittest.TestCase):
     def test_exit_codes_capacity_impact_brief(self):  # Req: F244
@@ -449,6 +492,15 @@ class TestPlanCli(unittest.TestCase):
         json.loads(run_cli(["orch", "plan", "q", "--json"], home).stdout)
         self.assertEqual(run_cli(["orch", "plan", "q", "--brief", "--json"], home).returncode, 2)  # 评审环 R1：互斥
         self.assertFalse([q for q in stub.reqs if q["path"].startswith("v3/task")])
+
+    def test_impact_degraded_note_when_board_down(self):  # Req: F249（可选9）：账本不可达降级注记
+        done = ("| d | a | 独立 | ? |", "| a | b | 串行 | ? |", "| a | d | 独立 | ? |", "| b | d | 独立 | ? |")
+        stub = WikiStub(pages={"orch/p.md": page(rows4(), done, goals4())})
+        stub.full_fail_status = 500
+        home = mkhome(stub.port)
+        self.addCleanup(stub.srv.server_close)
+        r = run_cli(["orch", "plan", "p", "--impact", "a"], home)
+        self.assertEqual((r.returncode, "账本不可达" in r.stderr, "影响面" in r.stdout), (0, True, True))
 
 
 class TestApplyModel(unittest.TestCase):
@@ -735,6 +787,65 @@ class TestBriefing(unittest.TestCase):
                 os.environ["AGORA_HOME"] = old
 
 
+    def test_recent_merged_sorted_by_delivery_time(self):  # Req: F249
+        board = {"buckets": {"已合并": ["ag-000001", "ag-000002", "ag-000003", "ag-000004", "ag-000005"],
+                             "在飞": [], "失败": [], "阻塞": [], "已取消": []},
+                 "forest": [], "tasks": {}, "events": []}
+        home = mkhome(0)
+        v = home / "view" / "tasks"
+        v.mkdir(parents=True)
+        for tid, commit, ms in (("ag-000001", "c1", 9000), ("ag-000002", "c2", 8000),
+                                ("ag-000004", "c4", 100), ("ag-000005", "c5", 200)):
+            (v / f"{tid}.json").write_text(json.dumps({"commit": commit, "delivery": {"delivered_at_ms": ms}}), encoding="utf-8")
+        (v / "ag-000003.json").write_text(json.dumps({"commit": "c3", "updated_ms": 7000}), encoding="utf-8")  # 缺交付时刻退 updated_ms
+        old = os.environ.get("AGORA_HOME")
+        os.environ["AGORA_HOME"] = str(home)
+        fb, call = agora.fetch_full_board, agora._call
+        agora.fetch_full_board = lambda: board
+        agora._call = lambda *a, **k: {"stale_candidates": [], "view_lag": "0s"}
+        try:
+            m = agora.briefing_model(None, 7, 1000.0)
+        finally:
+            agora.fetch_full_board, agora._call = fb, call
+            if old is None:
+                os.environ.pop("AGORA_HOME", None)
+            else:
+                os.environ["AGORA_HOME"] = old
+        shutil.rmtree(home, True)
+        # 时间倒序 top3＝1,2,3；旧码取桶尾 ag-3/4/5（任务号序）即红
+        self.assertEqual(m["terminal"]["recent"],
+                         [("ag-000001", "c1"), ("ag-000002", "c2"), ("ag-000003", "c3")])
+
+    def test_escalation_events_filtered_by_viewpoint(self):  # Req: F249
+        board = {"buckets": {"已合并": [], "在飞": [], "失败": [], "阻塞": [], "已取消": []}, "forest": [],
+                 "tasks": {"ag-000001": {"root_sid": "ses_d"}, "ag-000002": {"dispatcher_sid": "ses_d"},
+                           "ag-000009": {"root_sid": "ses_x"}},
+                 "events": [{"ts": 500.0, "kind": "escalate", "task": "ag-000009"},
+                            {"ts": 500.0, "kind": "escalate", "task": "ag-000001"},
+                            {"ts": 500.0, "kind": "escalate", "task": "ag-000002"}]}
+        fb, call = agora.fetch_full_board, agora._call
+        agora.fetch_full_board = lambda: board
+        agora._call = lambda *a, **k: {"stale_candidates": [], "view_lag": "0s"}
+        try:
+            mine = agora.briefing_model(["ses_d"], 7, 1000.0)
+            everyone = agora.briefing_model(None, 7, 1000.0)
+        finally:
+            agora.fetch_full_board, agora._call = fb, call
+        self.assertEqual([e["task"] for e in mine["events"]], ["ag-000001", "ag-000002"])  # 视角池内才列
+        self.assertEqual(len(everyone["events"]), 3)  # --all（sids None）全列
+
+    def test_render_clips_long_line_before_fold(self):  # Req: F249（可选11）：先截断字段再折叠
+        row = {"tid": "ag-000001", "state": "running", "cls": None, "age": "1h", "milestone": "",
+               "fails": 0, "waiting_on": "长" * 5000, "ready": False, "wave": None, "page": None,
+               "label": None, "depth": 0}
+        m = {"ts": 0, "sids": ["ses_d"], "days": 7, "view_lag": "0s", "pool_active": 1, "events": [],
+             "actions": [], "inflight": [row], "sheets": [], "terminal": {"merged": 3, "cancelled": 0, "recent": []}}
+        out = agora.render_briefing(m)
+        self.assertLessEqual(len(out.encode("utf-8")), 6000)
+        self.assertLessEqual(len(out.splitlines()), 60)
+        self.assertIn("merged 3", out)  # 超长行截断后其所在段与后续段不再被整段折掉
+
+
 class TestWhyAndReview(unittest.TestCase):
     def test_gate_evidence(self):  # Req: F247
         msgs = [msg("note", "ag-000001", "gate", W, 10, "rejected:body-x"),
@@ -750,6 +861,48 @@ class TestWhyAndReview(unittest.TestCase):
         self.assertEqual(agora.fmt_duration(3600), "1h00m")
         self.assertEqual(agora.fmt_duration(10000), "2h46m")
         self.assertEqual(agora.fmt_duration(59), "0m")
+
+    def test_review_duration_starts_at_dispatch(self):  # Req: F249
+        rows = ("| alpha | RepoA | src/a.cpp | m/flash | scripts/va.sh | ag-100001 |",
+                "| beta | RepoA | docs/b.md | m/flash | pending | ag-100002 |",
+                "| gamma | RepoB | - | m/pro | scripts/vg.sh | ag-100003 |")
+        s = agora.parse_sheet(page(rows, RELS_OK, GOALS_OK))
+        vt = {"ag-100001": {"state": "merged", "created_ms": 0, "delivery": {"delivered_at_ms": 7200000}},
+              "ag-100002": {"state": "closed", "created_ms": 0, "delivery": {"delivered_at_ms": 10800000}},
+              "ag-100003": {"state": "merged", "created_ms": 0, "delivery": {"delivered_at_ms": 18000000}}}
+        starts = {"ag-100001": 3600.0, "ag-100002": 0.0}  # 六单同刻创建、陆续派发：历时从派发起算
+        m = agora.review_model(s, vt, 10 ** 9, starts)
+        self.assertEqual([r["duration"] for r in m["rows"]], ["1h00m", "3h00m", "5h00m"])
+        self.assertEqual([r["queued"] for r in m["rows"]], [False, False, True])  # gamma 无事件链退回创建
+        self.assertEqual((m["summary"]["total_duration"], agora._review_total(m["summary"])),
+                         (18000, "5h00m"))  # 总历时＝墙钟跨度 0→18000s，非各行求和 32400s
+        self.assertIn("（含排队）", agora.render_review(m))
+        # CLI 全链：事件链经 /v3/board {task} 的 events 进入复盘
+        stub = WikiStub(pages={"orch/p.md": page(rows, (), GOALS_OK)})
+        stub.tasks = {"ag-100001": {"state": "closed", "created": 0, "updated": 7200},
+                      "ag-100002": {"state": "closed", "created": 0, "updated": 10800},
+                      "ag-100003": {"state": "closed", "created": 0, "updated": 18000}}
+        stub.events = {"ag-100001": [{"event": "task_created", "ts": 0.0}, {"event": "dispatched", "ts": 3600.0}],
+                       "ag-100002": [{"event": "dispatched", "ts": 0.0}, {"event": "running", "ts": 1.0}]}
+        home = mkhome(stub.port)
+        self.addCleanup(stub.srv.server_close)
+        r = run_cli(["orch", "review", "p"], home)
+        self.assertEqual(r.returncode, 0)
+        row = {l.split(" |")[0].strip("| "): l for l in r.stdout.splitlines()
+               if l.startswith("| ") and not l.startswith("| 任务")}
+        self.assertIn("1h00m", row["alpha"])
+        self.assertNotIn("含排队", row["alpha"])
+        self.assertIn("含排队", row["gamma"])
+        self.assertIn("总历时 5h00m", r.stdout)
+
+    def test_review_note_conflict_rejected_exit2(self):  # Req: F249（可选10）：409 拒写退出 2
+        stub = WikiStub(pages={"orch/p.md": page(("| alpha | RepoA | - | m | v.sh | ag-100001 |",), (), GOALS_OK[:1])})
+        stub.tasks = {"ag-100001": {"state": "closed", "created": 0, "updated": 10}}
+        stub.stale_hash = True
+        home = mkhome(stub.port)
+        self.addCleanup(stub.srv.server_close)
+        r = run_cli(["orch", "review", "p", "--note"], home)
+        self.assertEqual((r.returncode, len(read_sheet(stub, "p")["notes"])), (2, 1))  # CAS 冲突：未写入
 
     def test_review_model(self):  # Req: F247
         rows = ("| alpha | RepoA | src/a.cpp | m/flash | scripts/va.sh | ag-100001 |",

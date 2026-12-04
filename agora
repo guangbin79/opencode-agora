@@ -408,6 +408,20 @@ def _table_rows(lines, cols, errors, what):
     return rows
 
 
+def _fenced_lines(lines):
+    """``` 围栏内外的行标记（含围栏行本身）：围栏里是文档示例，不是编排数据
+    ——机读块识别与 tid 抽取都跳过（F249）。
+    """
+    f, in_fence = bytearray(len(lines) + 1), False
+    for i, l in enumerate(lines):
+        if l.lstrip().startswith("```"):
+            in_fence = not in_fence
+            f[i] = 1
+        elif in_fence:
+            f[i] = 1
+    return f
+
+
 def parse_sheet(text: str) -> dict:
     """编排单解析（F242 纯函数）：机读块→tasks、关系表→relations，goals/
     留痕/sections 按页收集；块结构损坏记 errors（lint_sheet 转 E1）。
@@ -418,8 +432,9 @@ def parse_sheet(text: str) -> dict:
     sheet = {"has_block": False, "tasks": [], "relations": [], "goals": {},
              "notes": [], "sections": [], "body_secs": [], "errors": []}
     errors = sheet["errors"]
-    begins = [i for i, l in enumerate(lines) if l.strip() == _ORCH_BEGIN]
-    ends = [i for i, l in enumerate(lines) if l.strip() == _ORCH_END]
+    fenced = _fenced_lines(lines)
+    begins = [i for i, l in enumerate(lines) if not fenced[i] and l.strip() == _ORCH_BEGIN]
+    ends = [i for i, l in enumerate(lines) if not fenced[i] and l.strip() == _ORCH_END]
     blocked = bytearray(len(lines) + 1)  # 区间合并线性标记（终闸 C 册：防 begin×行数平方放大）
     j = stray_end = unpaired_begin = 0
     for b in begins:
@@ -475,11 +490,16 @@ def parse_sheet(text: str) -> dict:
 
 
 def tids_in_text(text: str) -> list:
-    """正文里出现的 tid，按出现顺序去重。"""
+    """正文里出现的 tid，按出现顺序去重；``` 围栏内是文档示例不算引用（F249）。"""
     out = []
-    for m in re.finditer(rf"(?<![0-9a-z]){_TID_RE}(?![0-9a-z])", text):
-        if m.group() not in out:
-            out.append(m.group())
+    in_fence = False
+    for line in text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence:
+            for m in re.finditer(rf"(?<![0-9a-z]){_TID_RE}(?![0-9a-z])", line):
+                if m.group() not in out:
+                    out.append(m.group())
     return out
 
 
@@ -902,21 +922,26 @@ def overlap_pairs(pa, pb):
 
 
 def classify_pairs(sheet):
-    """全部无序任务对归类（对按 label 字典序）：关系表有→已判；异仓→机械
-    独立；双方改动面已声明→重叠 冲突·待定向／不相交 可并行·待确认；否则
-    待判·缺改动面。Pair＝{a, b, cls, kind, detail}。"""
+    """全部无序任务对归类（对按 label 字典序）：关系表有→已判；依赖∪串行图
+    上有有向路径→已判（经由链上顺序传导，F249 可选5）；异仓→机械独立；双方
+    改动面已声明→重叠 冲突·待定向／不相交 可并行·待确认；否则 待判·缺改动面。
+    Pair＝{a, b, cls, kind, detail}。
+    """
     rels = {}
     for r in sheet["relations"]:
         rels[tuple(sorted((r["a"], r["b"])))] = r
     ts = {t["label"]: t for t in sheet["tasks"]}
     out = []
     labels = sorted(ts)
+    reach = {lb: frozenset(descendants(sheet, lb)) for lb in labels}
     for i, a in enumerate(labels):
         for b in labels[i + 1:]:
             t1, t2 = ts[a], ts[b]
             r = rels.get((a, b))
             if r:
                 out.append({"a": a, "b": b, "cls": "已判", "kind": r["kind"], "detail": r["reason"]})
+            elif b in reach[a] or a in reach[b]:
+                out.append({"a": a, "b": b, "cls": "已判", "kind": "", "detail": "经由链上顺序传导"})
             elif t1["repo"] != t2["repo"]:
                 out.append({"a": a, "b": b, "cls": "机械独立", "kind": "", "detail": "异仓"})
             elif not t1["paths"] or not t2["paths"]:
@@ -1017,8 +1042,9 @@ def _critical(sheet):
     return chain
 
 
-def plan_model(sheet, capacity):
-    """plan 纯模型（渲染三态与 --json 共用）：归类＋波次/子波＋关键路径＋阻塞。"""
+def plan_model(sheet, capacity, active=None):
+    """plan 纯模型（渲染三态与 --json 共用）：归类＋波次/子波＋关键路径＋阻塞；
+    active＝当前本池活动数（None＝取不到，显示 ?——F249 可选8）。"""
     wavemap = wave_map(sheet)
     pairs = classify_pairs(sheet)
     pending = sum(1 for p in pairs if p["cls"] in _PENDING_CLASSES)
@@ -1029,7 +1055,7 @@ def plan_model(sheet, capacity):
             "wavemap": wavemap,
             "sched": sub_waves(sheet, wavemap, capacity),
             "depth": max(wavemap.values(), default=0),
-            "capacity": capacity,
+            "capacity": capacity, "active": active,
             "critical": _critical(sheet),
             "blocking": {lb: n for lb in sorted({t["label"] for t in sheet["tasks"]})
                          if (n := len(descendants(sheet, lb)))},
@@ -1066,7 +1092,8 @@ def render_plan(m, models=None):
     for cls in _PENDING_CLASSES:
         for p in by.get(cls, ()):
             out.append(f"  {cls}　{p['a']} ↔ {p['b']}　{p['detail']}")
-    out += [f"## 波次　容量 {m['capacity']}/{_QUOTA}", _render_waves(m), "## 提醒"]
+    out += [f"## 波次　本池活动 {m['active'] if m['active'] is not None else '?'}/{_QUOTA}",
+            _render_waves(m), "## 提醒"]
     if m["critical"]:
         end = m["critical"][-1]
         out.append(f"  · 关键路径 {len(m['critical'])} 波：{' → '.join(m['critical'])}"
@@ -1078,7 +1105,8 @@ def render_plan(m, models=None):
     if models:
         miss = sorted(set(m["models"]) - set(models))
         if miss:
-            out.append(f"  · model 不在 doctor 候选: {'、'.join(miss)}")
+            # doctor.models 只是配置里绑定过的模型，不是供应商目录全集（F249 可选6）
+            out.append(f"  · model 不在已绑定模型清单（doctor.models），派发前自行确认可用: {'、'.join(miss)}")
     return "\n".join(out)
 
 
@@ -1152,6 +1180,7 @@ def _impact_rows(m, sheet, label, states):
         rows.append({"wave": m["wavemap"].get(lb, 0), "label": lb, "tid": t["tid"] or "",
                      "state": "未建" if not t["tid"] else states.get(t["tid"], "?"),
                      "kind": kind, "meaning": meaning})
+    rows.sort(key=lambda r: (r["wave"], r["label"]))  # 波号升序（F249 可选7）
     return rows
 
 
@@ -1234,10 +1263,15 @@ def run_orch_plan(a):
         return 0
     if a.capacity is not None:
         capacity = max(0, a.capacity)
+        try:  # 覆盖容量也显示实际本池活动；取不到写 ?（F249 可选8）
+            active = pool_active(fetch_full_board(), os.environ.get("OPENCODE_SESSION_ID") or "")
+        except (Fail, Transient, ValueError):
+            active = None
     else:
-        capacity = max(0, _QUOTA - pool_active(fetch_full_board(),
-                                               os.environ.get("OPENCODE_SESSION_ID") or ""))
-    m = plan_model(sheet, capacity)
+        active = pool_active(fetch_full_board(),
+                             os.environ.get("OPENCODE_SESSION_ID") or "")
+        capacity = max(0, _QUOTA - active)
+    m = plan_model(sheet, capacity, active)
     if a.json:
         print(json.dumps(m, ensure_ascii=False))
     elif a.brief:
@@ -1254,16 +1288,20 @@ def run_orch_plan(a):
 
 # --- orch review（F247）：收尾复盘（只读联网；--note 把汇总一行追加留痕，设计 §5.13） ---
 
-def review_model(sheet, vt, now):
+def review_model(sheet, vt, now, starts=None):
     """复盘模型（F247，渲染与 --json 共用）：单上已绑定任务逐行（计划波/结果/
     历时/失败计数/被门 rebase）＋汇总＋同波被判「独立」的任务对（字典序）。
-    历时＝终态时刻（delivery.delivered_at_ms 优先，否则 updated_ms）−创建时刻；
-    未终态算到 now 标「进行中」，此时无总历时；vt 缺行该行结果写 ?（在飞计）。"""
+    历时起点＝派发/开工事件时刻（starts[tid]，F249）；取不到退回创建时刻并标
+    「含排队」；终点＝终态时刻（delivery.delivered_at_ms 优先，否则 updated_ms）；
+    未终态算到 now 标「进行中」，此时无总历时；vt 缺行该行结果写 ?（在飞计）。
+    总历时＝墙钟跨度（最晚终点−最早起点），不是各行求和。
+    """
+    starts = starts or {}
     try:
         waves = wave_map(sheet)
     except ValueError:  # 成环（lint E4 已拦）：复盘降级不给波号
         waves = {}
-    rows, secs, done = [], [], True
+    rows, secs, spans, done = [], [], [], True
     for t in sheet["tasks"]:
         if not t["tid"]:
             continue
@@ -1272,11 +1310,15 @@ def review_model(sheet, vt, now):
         result = state if state in TERMINAL else ("?" if vt.get(t["tid"]) is None else "进行中")
         # view 件＝dataclass 全字段（*_ms 毫秒）；/v3/board 明细行（adapter
         # task_row_detail）＝created/updated/delivery.delivered_at 秒——两种形状
-        # 都认；created 缺席 → 历时未知写 ?，不从 0 起算（评审环 R1 ocr）
+        # 都认；起点缺（无派发事件且 created 缺席）→ 历时未知写 ?，不从 0 起算
+        # （评审环 R1 ocr）
         ms, sec = row.get("created_ms"), row.get("created")
         created = _num(ms) / 1000 if ms is not None else (_num(sec) if sec is not None else None)
+        start = starts.get(t["tid"])
+        queued = start is None
+        origin = start if start is not None else created
         delivery = row.get("delivery") if isinstance(row.get("delivery"), dict) else {}
-        if vt.get(t["tid"]) is None or created is None:
+        if vt.get(t["tid"]) is None or origin is None:
             dur, done = "?", False
         else:
             d_ms, d_s = delivery.get("delivered_at_ms"), delivery.get("delivered_at")
@@ -1289,12 +1331,13 @@ def review_model(sheet, vt, now):
                 end = _num(u) / 1000 if u is not None else _num(row.get("updated"))
             else:
                 end = now  # now 已是秒
-            lap = max(0.0, end - created)
+            lap = max(0.0, end - origin)
             dur, secs = fmt_duration(lap), secs + [lap]
+            spans.append((origin, end))
             if result not in TERMINAL:
                 done = False
         rows.append({"label": t["label"], "wave": waves.get(t["label"], 0), "result": result,
-                     "duration": dur, "fails": row.get("fail_streak"),
+                     "duration": dur, "queued": queued, "fails": row.get("fail_streak"),
                      "gate_fails": (row.get("gate") or {}).get("review_fail_streak") if isinstance(row.get("gate"), dict) else None,
                      "rebased": bool(row.get("rebased_from"))})
     counts = {"merged": 0, "closed": 0, "cancelled": 0, "blocked": 0, "在飞": 0}
@@ -1304,12 +1347,26 @@ def review_model(sheet, vt, now):
     pairs = sorted({tuple(sorted((r["a"], r["b"]))) for r in sheet["relations"]
                     if r["kind"] == "独立" and r["a"] in labels and r["b"] in labels
                     and waves.get(r["a"]) == waves.get(r["b"])})
+    span = max(e for _, e in spans) - min(s for s, _ in spans) if done and spans else None
     return {"rows": rows, "pairs": pairs,
             "summary": {"tasks": len(rows), "counts": counts, "depth": max(waves.values(), default=0),
-                        "total_duration": int(sum(secs)) if done and secs else None,
+                        "total_duration": int(span) if span is not None else None,
                         "elapsed": fmt_duration(max(secs, default=0)),
                         "rebased": sum(1 for r in rows if r["rebased"])}}
 
+
+def _dispatch_start(tid, cache):
+    """任务事件链里最早的派发/开工事件时刻（秒，F249：created 含排队等待，不
+    代表执行历时）；取不到 → None。cache＝本次运行记忆。"""
+    if tid not in cache:
+        try:
+            evs = _call(*discover(), "/v3/board", {"task": tid}).get("events")
+        except (Fail, Transient, KeyError, TypeError):
+            evs = None
+        cache[tid] = evs if isinstance(evs, list) else []
+    return min((e["ts"] for e in cache[tid]
+                if isinstance(e, dict) and e.get("event") in ("dispatched", "running")
+                and isinstance(e.get("ts"), (int, float))), default=None)
 
 def _review_total(s):
     """总历时文案：全部终态＝合计；否则进行中，已历时最长一行。"""
@@ -1330,8 +1387,9 @@ def render_review(m):
     out = ["| 任务 | 计划波 | 结果 | 历时 | 失败 | 门审失败 | 被门 rebase |",
            "|---|---|---|---|---|---|---|"]
     for r in m["rows"]:
+        dur = r["duration"] + ("（含排队）" if r["queued"] else "")  # F249：起点退回创建＝含排队等待
         out.append("| " + " | ".join(str(x) for x in (
-            r["label"], r["wave"], r["result"], r["duration"],
+            r["label"], r["wave"], r["result"], dur,
             "?" if r["fails"] is None else r["fails"],
             "?" if r["gate_fails"] is None else r["gate_fails"],
             "是" if r["rebased"] else "-")) + " |")
@@ -1353,14 +1411,15 @@ def run_orch_review(a):
     if any(f["level"] == "error" for f in findings):
         print(json.dumps(findings, ensure_ascii=False) if a.json else render_findings(findings))
         return 1
-    vt, cache = {}, {}
+    vt, cache, scache, starts = {}, {}, {}, {}
     for t in sheet["tasks"]:
         if t["tid"]:
             vt[t["tid"]] = _view_row(t["tid"], cache)  # view 件缺→回退一次权威明细，再缺→None（行写 ?）
+            starts[t["tid"]] = _dispatch_start(t["tid"], scache)  # F249：历时起点＝派发/开工事件
     if not vt:
         print(json.dumps({"error": "无可复盘"}, ensure_ascii=False) if a.json else "无可复盘")
         return 1
-    m = review_model(sheet, vt, time.time())
+    m = review_model(sheet, vt, time.time(), starts)
     print(json.dumps(m, ensure_ascii=False) if a.json else render_review(m))
     if a.note:
         try:
@@ -1801,6 +1860,23 @@ def _num(v):
     return v if isinstance(v, (int, float)) and v == v and -1e308 < v < 1e308 else 0
 
 
+def _ms_of(row, key):
+    """row[key] 的毫秒口径：*_ms 原样、秒键 ×1000；都缺 → None（F249）。"""
+    v = row.get(key + "_ms")
+    if v is not None:
+        return _num(v)
+    v = row.get(key)
+    return _num(v) * 1000 if v is not None else None
+
+
+def _delivery_ms(row):
+    """交付时刻（毫秒，最近合并排序用）：delivery.delivered_at_ms 优先，
+    缺省 updated_ms；再缺 → None（F249：桶序＝任务号序，不代表交付先后）。"""
+    d = row.get("delivery") if isinstance(row.get("delivery"), dict) else {}
+    ms = _ms_of(d, "delivered_at")
+    return _ms_of(row, "updated") if ms is None else ms
+
+
 def briefing_model(sids, days, now):
     """简报数据模型（只读联网＋view/wiki 本地面；分区设计 §5.7）：处置
     （未应答＋顺序违背＋24h 升级）→ 在飞行 → 编排单进度 → 终态计数。"""
@@ -1852,10 +1928,15 @@ def briefing_model(sids, days, now):
     for v in order_violations(links, states, cache, sheets):
         acts.append({"kind": "顺序违背", "tid": v["tid"], "age": "",
                      "body": f"{v['label']} 在飞而前驱未放行: {v['preds']}"})
+    pool = None
+    if sids:  # 升级事件同按视角过滤（F249）：只列视角池内任务的
+        pool = {tid for tid, t in tasks.items()
+                if (t.get("root_sid") or t.get("dispatcher_sid")) in sids}
     events = [{"age": _fmt_age(now - _num(e.get("ts"))), "task": e.get("task") or "?",
                "note": _clean(str(e.get("note") or e.get("reason") or e.get("kind") or ""))[:60]}
               for e in (board.get("events") or [])
-              if isinstance(e, dict) and isinstance(e.get("ts"), (int, float)) and now - e["ts"] <= 86400]
+              if isinstance(e, dict) and isinstance(e.get("ts"), (int, float)) and now - e["ts"] <= 86400
+              and (pool is None or e.get("task") in pool)]
     srows = []
     for stem, mtime, text in sorted(pages, key=lambda x: -x[1]):
         if mtime < now - days * 86400:
@@ -1875,8 +1956,12 @@ def briefing_model(sids, days, now):
                       "unbuilt": sum(1 for t in s["tasks"] if not t["tid"]),
                       "pending": m0["pending"], "notes": [_clean(n)[:100] for n in s["notes"][-3:]]})
     merged = buckets.get("已合并", ())
-    recent = [(tid, str((_view_row(tid, cache) or {}).get("commit") or "?")[:7])
-              for tid in merged[-3:]]
+    mrows = []
+    for tid in merged:
+        r = _view_row(tid, cache) or {}
+        mrows.append((tid, str(r.get("commit") or "?")[:7], _delivery_ms(r)))
+    mrows.sort(key=lambda x: (-(x[2] or 0), x[0]))  # 按交付时间倒序，非任务号序（F249）
+    recent = [(t, c) for t, c, _ in mrows[:3]]
     return {"ts": now, "sids": sids, "days": days, "view_lag": _fmt_lag(doc.get("view_lag")),
             "pool_active": (sum(pool_active(board, s) for s in sids) if sids else
                             sum(1 for tid in seen if (tasks.get(tid) or {}).get("state") != "todo")),
@@ -1885,9 +1970,17 @@ def briefing_model(sids, days, now):
                          "cancelled": len(buckets.get("已取消", ())), "recent": recent}}
 
 
+def _clip(s, cap=240):
+    """单行字节截断（F249 可选11）：先截字段再折叠——一条超长行不得把它
+    所在段与后续段全部折掉。"""
+    b = s.encode("utf-8")
+    return s if len(b) <= cap else b[:cap].decode("utf-8", "ignore") + "…"
+
+
 def render_briefing(m, full=False):
-    """简报渲染：默认硬顶 60 行/6000 字节，触顶把剩余条目折成计数行并提示
-    --full（顺序即预算优先级，尾部先折）；--full 不设顶（设计 §5.9）。"""
+    """简报渲染：默认硬顶 60 行/6000 字节，先逐行截断再触顶折叠（剩余条目
+    折成计数行并提示 --full，顺序即预算优先级，尾部先折）；--full 不设顶
+    （设计 §5.9）。"""
     lines = [f"简报 {time.strftime('%Y-%m-%d %H:%M', time.localtime(m['ts']))} "
              f"视角 {' '.join(m['sids']) if m['sids'] else '全部'} 窗口 {m['days']}d "
              f"view_lag {m['view_lag']}",
@@ -1931,6 +2024,7 @@ def render_briefing(m, full=False):
     lines.append(f"终态 merged {t['merged']} · cancelled {t['cancelled']} · 最近合并: "
                  + (" ".join(f"{tid}({c})" for tid, c in t["recent"]) or "-"))
     if not full:
+        lines = [_clip(l) for l in lines]
         drop = 0
         while len(lines) > 59 or len("\n".join(lines).encode("utf-8")) > 5900:
             lines.pop()
