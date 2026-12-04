@@ -4,6 +4,8 @@ extensionless 脚本经 SourceFileLoader 载入直测 parse_sheet/lint_sheet
 （test_agora_wait.py 同法）；CLI 壳与退出码走子进程真跑（零服务依赖，
 home 只含 wiki/orch——lint 恒离线）。
 """
+import hashlib
+import http.server
 import importlib.machinery
 import importlib.util
 import json
@@ -11,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -148,3 +151,166 @@ class TestLintCli(unittest.TestCase):
         home = self.write(page(ROWS_OK, RELS_OK, GOALS_OK))
         r = run_cli(["orch", "lint", "bad-20261204", "--home", str(home), "--json"], home)
         self.assertEqual((r.returncode, json.loads(r.stdout)[0]["code"]), (1, "E2"))
+
+
+class WikiStub:
+    """最小服务桩（F243）：/v3/wiki_read、/v3/wiki_write（CAS）、/v3/board
+    {"task": tid}。pages={"orch/x.md": 文本}；tasks={tid: 任务行}；reqs 记录
+    每个请求的 {"path","body","headers"}；stale_hash=True 时 wiki_read 返回
+    过期 hash（模拟并发改动）。url() 给 base。"""
+
+    def __init__(self, pages=None, tasks=None):
+        self.pages = dict(pages or {})
+        self.tasks = dict(tasks or {})
+        self.reqs = []
+        self.stale_hash = False
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n) or b"{}")
+                path = self.path.lstrip("/")
+                outer.reqs.append({"path": path, "body": body, "headers": dict(self.headers)})
+                status, obj = outer.route(path, body)
+                data = json.dumps(obj).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    @property
+    def port(self):
+        return self.srv.server_address[1]
+
+    def url(self):
+        return f"http://127.0.0.1:{self.port}"
+
+    def route(self, path, body):
+        if path in ("wiki_read", "v3/wiki_read"):
+            if body["path"] not in self.pages:
+                return 404, {"error": "not found"}
+            text = self.pages[body["path"]]
+            h = hashlib.sha256(text.encode()).hexdigest()
+            return 200, {"text": text, "hash": "0" * 64 if self.stale_hash else h}
+        if path in ("wiki_write", "v3/wiki_write"):
+            cur = self.pages.get(body["path"], "")
+            eh = body.get("expected_hash")
+            if eh is not None and eh != hashlib.sha256(cur.encode()).hexdigest():
+                return 409, {"error": {"code": "conflict", "message": "expected_hash 不匹配"}}
+            if body.get("mode") == "append" and body["text"]:
+                if cur and not cur.endswith("\n"):
+                    cur += "\n"
+                self.pages[body["path"]] = cur + body["text"]
+            else:
+                self.pages[body["path"]] = body["text"]
+            return 200, {"ok": True}
+        if path in ("board", "v3/board") and body.get("task"):
+            if body["task"] not in self.tasks:
+                return 404, {"error": "not found"}
+            return 200, {"task": self.tasks[body["task"]]}
+        return 404, {"error": "not found"}
+
+
+def mkhome(port, token="tok"):  # Req: F243（test_agora_wait 同形）
+    home = Path(tempfile.mkdtemp())
+    (home / ".agora").mkdir(parents=True)
+    (home / ".agora" / "service.json").write_text(json.dumps({"port": port}))
+    (home / ".agora" / "root.token").write_text(token + "\n")
+    return home
+
+
+def read_sheet(stub, page):  # Req: F243（stub 键带 orch/ 前缀）
+    return agora.parse_sheet(stub.pages["orch/" + page + ".md"])
+
+
+class TestPageEdits(unittest.TestCase):
+    def test_upsert_relation(self):  # Req: F243
+        txt = page(ROWS_OK[:2], (), GOALS_OK[:2])                       # 没有关系节
+        out = agora.upsert_relation(txt, "beta", "独立", "alpha", "路径不相交")
+        self.assertEqual(agora.parse_sheet(out)["relations"], [{"a": "alpha", "b": "beta", "kind": "独立", "reason": "路径不相交"}])
+        out2 = agora.upsert_relation(out, "alpha", "依赖", "beta", "b 用 a 的接口")
+        self.assertEqual(agora.parse_sheet(out2)["relations"], [{"a": "alpha", "b": "beta", "kind": "依赖", "reason": "b 用 a 的接口"}])
+
+    def test_set_tid(self):  # Req: F243
+        out = agora.set_tid(page(ROWS_OK, RELS_OK, GOALS_OK), "alpha", "ag-111111")
+        self.assertEqual([t["tid"] for t in agora.parse_sheet(out)["tasks"]], ["ag-111111", "", "ag-abc123"])
+        with self.assertRaises(ValueError):
+            agora.set_tid(out, "nope", "ag-222222")
+
+    def test_with_note_payload_and_e11_guard(self):  # Req: F243
+        line = agora.note_line("裁决", "采纳评审#1", 1796350320)        # 2026-12-04 10:12 本地时间
+        self.assertEqual(line, "- 2026-12-04 10:12 裁决 | 采纳评审#1")
+        self.assertEqual(agora.with_note(page(ROWS_OK[:1], (), GOALS_OK[:1]), line), line + "\n")
+        bare = page(ROWS_OK[:1], (), GOALS_OK[:1], notes=None)
+        self.assertEqual(agora.with_note(bare, line), "\n## 留痕\n" + line + "\n")
+        self.assertEqual(agora.with_note("# 散文单\nag-abc123", line), "\n" + line + "\n")
+        with self.assertRaises(ValueError):
+            agora.with_note(bare + "## 后加的节\n", line)
+
+
+class TestWriteCli(unittest.TestCase):
+    def setUp(self):
+        self.stub = WikiStub()
+        self.home = mkhome(self.stub.port)
+
+    def writes(self):
+        return [q for q in self.stub.reqs if q["path"] == "v3/wiki_write"]
+
+    def test_new_skeleton_and_refuse_existing(self):  # Req: F243
+        r = run_cli(["orch", "new", "demo", "--title", "演示", "--date", "20261204"], self.home)
+        self.assertEqual((r.returncode, self.stub.pages["orch/demo-20261204.md"].rstrip().endswith("## 留痕")), (0, True))
+        w = self.writes()[0]["body"]
+        self.assertEqual((w["mode"], w["expected_hash"]), ("overwrite", agora._EMPTY_SHA))
+        self.assertEqual(run_cli(["orch", "new", "demo", "--date", "20261204"], self.home).returncode, 2)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_new_from_stdin_lint_gate(self):  # Req: F243
+        ok = run_cli(["orch", "new", "demo", "--from", "-"], self.home, stdin=page(ROWS_OK[:1], (), GOALS_OK[:1]))
+        self.assertEqual(ok.returncode, 0)
+        bad = run_cli(["orch", "new", "bad", "--from", "-"], self.home, stdin=page(ROWS_OK[:1], (), ()))
+        self.assertEqual((bad.returncode, "orch/bad" in " ".join(self.stub.pages)), (1, False))
+
+    def test_relate_single_and_batch(self):  # Req: F243
+        self.stub.pages["orch/p.md"] = page(ROWS_OK[:2], (), GOALS_OK[:2])
+        self.assertEqual(run_cli(["orch", "relate", "p", "alpha", "依赖", "beta", "b 用 a"], self.home).returncode, 0)
+        r = run_cli(["orch", "relate", "p", "--from", "-"], self.home, stdin="alpha | 串行 | beta | 改同一文件\n")
+        self.assertEqual((r.returncode, [x["kind"] for x in read_sheet(self.stub, "p")["relations"]]), (0, ["串行"]))
+        self.assertEqual(run_cli(["orch", "relate", "p", "alpha", "也许", "beta"], self.home).returncode, 2)
+
+    def test_bind_precheck_cas_and_exit3(self):  # Req: F243
+        self.stub.pages["orch/p.md"] = page(ROWS_OK, RELS_OK, GOALS_OK)
+        self.stub.tasks = {"ag-111111": {"state": "todo", "project_dir": "/x/RepoA"},
+                           "ag-333333": {"state": "todo", "project_dir": "/x/Other"}}
+        r = run_cli(["orch", "bind", "p", "alpha=ag-111111", "gamma=ag-333333"], self.home)
+        self.assertEqual((r.returncode, self.writes()), (2, []))          # gamma 的仓不符：一个都不写
+        self.stub.stale_hash = True
+        self.assertEqual(run_cli(["orch", "bind", "p", "alpha=ag-111111"], self.home).returncode, 2)
+        self.assertEqual(read_sheet(self.stub, "p")["tasks"][0]["tid"], "")
+        self.stub.stale_hash = False
+        self.stub.pages["orch/p.md"] = page(ROWS_OK[:1], (), ())            # gamma 行之外：alpha 缺 goal（E2）
+        r = run_cli(["orch", "bind", "p", "alpha=ag-111111"], self.home)
+        self.assertEqual((r.returncode, read_sheet(self.stub, "p")["tasks"][0]["tid"]), (3, "ag-111111"))
+
+    def test_note_append(self):  # Req: F243
+        self.stub.pages["orch/p.md"] = page(ROWS_OK[:1], (), GOALS_OK[:1])
+        r = run_cli(["orch", "note", "p", "--type", "偏离", "改由 b 先做"], self.home)
+        self.assertEqual((r.returncode, self.stub.pages["orch/p.md"].endswith("| 改由 b 先做\n")), (0, True))
+        self.assertEqual((self.writes()[0]["body"]["mode"], "expected_hash" in self.writes()[0]["body"]), ("append", True))
+
+    def test_orch_family_never_writes_ledger_and_missing_dirs(self):  # Req: F243
+        self.stub.pages["orch/p.md"] = page(ROWS_OK[:1], (), GOALS_OK[:1])
+        for args in (["new", "x", "--date", "20261204"], ["relate", "p", "alpha", "独立", "alpha", "自环"], ["bind", "p", "alpha=ag-111111"],
+                     ["note", "p", "--type", "偏离", "x"]):
+            run_cli(["orch", *args], self.home)
+        self.assertFalse([q for q in self.stub.reqs if q["path"].startswith("v3/task")])
+        empty = Path(tempfile.mkdtemp())                                   # 没有 wiki/ 与 view/
+        r = run_cli(["orch", "note", "p", "--type", "偏离", "x"], empty)
+        self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False))

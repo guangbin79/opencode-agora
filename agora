@@ -21,6 +21,7 @@ $AGORA_HOME/.agora/{root.token,service.json}，零直读状态文件、零格式
 非 MCP agora sleep（那是 agent 回合内本地睡眠，两者不互替）。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -91,15 +92,18 @@ def _err_note(e):
     return f" {why}" if why else ""
 
 
-def _call(base, token, path, body, timeout=_HTTP_TIMEOUT):
-    """HTTP 取数缝（fetch/dispatch/status 共用）：POST <path> 带根牌回解析 JSON。
+def _call(base, token, path, body, timeout=_HTTP_TIMEOUT, headers=None):
+    """HTTP 取数缝（fetch/dispatch/status/orch 写面共用）：POST <path> 带根牌
+    回解析 JSON。headers 并入请求头（v3 写面带会话头用）；HTTP 错抛出的
+    Fail 带 status 属性（状态码，orch 写面按 404/409 分流）。
 
     401/403→Rejected（认牌失败）、其余 HTTP 错→Fail（404＋/board 注任务未知，
     服务端 error 拒因尾透）、网络错（OSError 族）→Transient（可重试）。
     """
     req = urllib.request.Request(
         base + path, data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "X-Agora-Token": token},
+        headers={"Content-Type": "application/json", "X-Agora-Token": token,
+                 **(headers or {})},
         method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -108,7 +112,9 @@ def _call(base, token, path, body, timeout=_HTTP_TIMEOUT):
         if e.code in (401, 403):  # 认牌失败：牌换代/撕裂对窗口，跟随形态按瞬态
             raise Rejected(f"HTTP {e.code}: {path}{_err_note(e)}") from None
         note = "（任务未知）" if e.code == 404 and path == "/board" else ""
-        raise Fail(f"HTTP {e.code}" + note + f": {path}{_err_note(e)}") from None
+        fail = Fail(f"HTTP {e.code}" + note + f": {path}{_err_note(e)}")
+        fail.status = e.code  # orch 写面按码分流（404 缺页/409 CAS 冲突）
+        raise fail from None
     except OSError as e:  # URLError（连接拒等）＝瞬时，可重试
         raise Transient(str(e)) from None
 
@@ -562,15 +568,273 @@ def run_orch_lint(a) -> int:
     return 1 if any(f["level"] == "error" for f in findings) else 0
 
 
+def _orch_page(name):
+    """orch 族写命令页名归一：缺 orch/ 前缀补上（CLI 页名不带前缀与 .md）。"""
+    return name if name.startswith("orch/") else f"orch/{name}"
+
+
+_EMPTY_SHA = hashlib.sha256(b"").hexdigest()  # CAS 建页基准：页已存在即拒
+
+
+def wiki_read_page(page):
+    """读 wiki 页 → (text, hash)（hash＝CAS 基准，F180 同口径）；404 → Fail。"""
+    base, token = discover()
+    try:
+        r = _call(base, token, "/v3/wiki_read", {"path": f"{page}.md"})
+    except Fail as e:
+        if getattr(e, "status", None) == 404:
+            raise Fail(f"页不存在: {page}") from None
+        raise
+    return r["text"], r["hash"]
+
+
+def wiki_write_page(page, text, mode, expected_hash):
+    """写 wiki 页（零服务端新端点，/v3/wiki_write）：409 CAS 冲突 → 拒绝
+    提示重试（不自动重试、不覆盖）；其余非 2xx 带服务端拒因原样抛。"""
+    base, token = discover()
+    body = {"path": f"{page}.md", "text": text, "mode": mode,
+            "expected_hash": expected_hash}
+    try:
+        return _call(base, token, "/v3/wiki_write", body)
+    except Fail as e:
+        if getattr(e, "status", None) == 409:
+            raise Fail("页面已被改动，重试") from None
+        raise
+
+
+def page_exists(page):
+    """页是否存在（读 /v3/wiki_read，404 → False；new 先验后写用）。"""
+    base, token = discover()
+    try:
+        _call(base, token, "/v3/wiki_read", {"path": f"{page}.md"})
+        return True
+    except Fail as e:
+        if getattr(e, "status", None) == 404:
+            return False
+        raise
+
+
+def skeleton_page(title, sid, today):
+    """编排单骨架（设计 §5.2）：保证 ## 留痕 是末节；空机读块 lint 干净。"""
+    return (f"created: {today} dispatcher: {sid}\n"
+            f"# 编排单：{title}\n\n"
+            f"{_ORCH_BEGIN}\n"
+            "| label | repo | paths | model | verify | tid |\n"
+            "|---|---|---|---|---|---|\n"
+            f"{_ORCH_END}\n\n"
+            "## goals\n\n## 留痕\n")
+
+
+def _esc_cell(c):
+    """单元格回填时的反向转义：字面 | 还原为 \\|（_cells 的逆）。"""
+    return c.replace("|", "\\|")
+
+
+def _pair_of(line):
+    """关系行的无序任务对（前两个数据单元格；label 词法无管道，朴素切分够）。"""
+    c = line.split("|")
+    return frozenset(x.strip() for x in c[1:3]) if len(c) >= 4 else None
+
+
+def upsert_relation(text, a, kind, b, reason):
+    """关系表 upsert：任务对按无序对识别（同一对只留一行，新行替换旧行）；
+    独立行的 a、b 按 label 字典序存放。页内没有 ## 关系 节时，把节插在
+    ## goals 之前，没有 goals 则插在 ## 留痕 之前，都没有则追加到末尾。"""
+    if kind == "独立" and b < a:
+        a, b = b, a
+    row = f"| {a} | {b} | {kind} | {reason} |"
+    pair = frozenset((a, b))
+    lines = text.split("\n")
+    head = next((i for i, l in enumerate(lines)
+                 if l.startswith("## ") and l[3:].strip() == "关系"), None)
+    if head is not None:
+        end = next((i for i in range(head + 1, len(lines))
+                    if lines[i].startswith("## ")), len(lines))
+        seg = lines[head + 1:end]
+        sep = next((i for i, l in enumerate(seg)
+                    if l.strip() and set(l.strip()) <= set("|-:")), None)
+        keep = [l for l in seg
+                if not (l.lstrip().startswith("|") and _pair_of(l) == pair)]
+        if sep is None:  # 有节无表（坏形）：行挂在节尾，lint 兜底报 E1
+            keep.append(row)
+        else:
+            keep[sep + 1:sep + 1] = [row]
+        lines[head + 1:end] = keep
+        return "\n".join(lines)
+    section = ["## 关系", "| a | b | 关系 | 理由 |", "|---|---|---|---|", row]
+    anchor = next((i for i, l in enumerate(lines)
+                   if l.startswith("## ") and l[3:].strip() == "goals"), None)
+    if anchor is None:
+        anchor = next((i for i, l in enumerate(lines)
+                       if l.startswith("## ") and l[3:].strip() == "留痕"), None)
+    if anchor is None:
+        return text.rstrip("\n") + "\n\n" + "\n".join(section) + "\n"
+    return ("\n".join(lines[:anchor]).rstrip("\n") + "\n\n"
+            + "\n".join(section) + "\n\n" + "\n".join(lines[anchor:]))
+
+
+def set_tid(text, label, tid):
+    """机读块内 label 行的 tid 单元格回填；label 不在块内 → ValueError。"""
+    lines = text.split("\n")
+    beg = next((i for i, l in enumerate(lines) if l.strip() == _ORCH_BEGIN), None)
+    end = next((i for i in range(beg + 1, len(lines))
+                if lines[i].strip() == _ORCH_END), None) if beg is not None else None
+    if end is None:
+        raise ValueError(f"无机读块，不能回填: {label}")
+    for i in range(beg + 1, end):
+        cells = _row_cells(lines[i])
+        if len(cells) == len(_TASK_COLS) and cells[0] == label:
+            cells[5] = tid
+            lines[i] = "|" + "|".join(f" {_esc_cell(c)} " for c in cells) + "|"
+            return "\n".join(lines)
+    raise ValueError(f"机读块内无此任务行: {label}")
+
+
+def note_line(type_, body, now):
+    """留痕行：- <YYYY-MM-DD HH:MM> <type> | <text>（本地时间）。"""
+    return f"- {time.strftime('%Y-%m-%d %H:%M', time.localtime(now))} {type_} | {body}"
+
+
+def with_note(text, line):
+    """返回要追加的文本（append 模式，不是整页）：页尾无换行先补 \\n；机读
+    单写进末节留痕，缺节则连节标题一起追加（末节须是 goals）；留痕不在末节
+    或缺节且末节非 goals → ValueError（E11 拒写）。散文单恒为纯尾追加。"""
+    pre = "" if text.endswith("\n") else "\n"
+    if _ORCH_BEGIN not in text:
+        return pre + line + "\n"
+    secs = parse_sheet(text)["sections"]
+    if "留痕" in secs:
+        if secs[-1] != "留痕":
+            raise ValueError("E11: 机读单的 ## 留痕 不是末节，拒写")
+        return pre + line + "\n"
+    if secs and secs[-1] != "goals":
+        raise ValueError("E11: 机读单缺 ## 留痕 且末节非 goals，拒写")
+    return pre + "\n## 留痕\n" + line + "\n"
+
+
+def check_bind(tid, repo):
+    """E10 先验（查权威明细 /v3/board，不看可能滞后的 view/）：tid 存在且
+    仓相符——repo 绝对路径比完整路径，否则比 project_dir 的 basename。"""
+    base, token = discover()
+    try:
+        t = _call(base, token, "/v3/board", {"task": tid})["task"]
+    except Fail as e:
+        if getattr(e, "status", None) == 404:
+            raise Fail(f"E10: 任务不存在: {tid}") from None
+        raise
+    pd = t.get("project_dir") or ""
+    same = repo == pd if os.path.isabs(repo) else Path(pd).name == repo
+    if not same:
+        raise Fail(f"E10: 仓不符: {tid} 在 {pd or '?'}，单上 {repo}")
+
+
+def write_then_lint(page):
+    """写后重读 lint（relate/bind/note 共用收尾）：有 error → 打印 findings
+    返回 3（已写入未干净，按 lint 修单勿重复写入）；否则 0。"""
+    findings = lint_sheet(parse_sheet(wiki_read_page(page)[0]))
+    if any(f["level"] == "error" for f in findings):
+        print(render_findings(findings))
+        return 3
+    print("写入成功；lint 无 error")
+    return 0
+
+
+def run_orch_new(a):
+    """agora orch new <topic>：建编排单。无 --from 写骨架；--from - 读 stdin
+    整页先 lint，有 error 拒写返回 1。先验后写（页已存在零写入即拒）；写入
+    用 expected_hash＝空串 sha（CAS 建页），dispatcher 取会话 id 缺省 未知。"""
+    if a.from_ not in (None, "-"):
+        raise Fail("--from 仅支持 -（stdin 整页）")
+    page = f"orch/{a.topic}-{a.date}"
+    if page_exists(page):
+        raise Fail(f"页已存在: {page}")
+    if a.from_ == "-":
+        text = sys.stdin.read()
+        findings = lint_sheet(parse_sheet(text))
+        if any(f["level"] == "error" for f in findings):
+            print(render_findings(findings))
+            return 1
+    else:
+        sid = os.environ.get("OPENCODE_SESSION_ID") or "未知"
+        text = skeleton_page(a.title or a.topic, sid,
+                             f"{a.date[:4]}-{a.date[4:6]}-{a.date[6:]}")
+    wiki_write_page(page, text, "overwrite", _EMPTY_SHA)
+    print(f"已写入: {page}")
+    return 0
+
+
+def run_orch_relate(a):
+    """agora orch relate：单条（<a> <关系> <b> [理由]）或 --from - 批量（每行
+    a | 关系 | b | 理由）。读 hash → upsert → CAS overwrite → 写后自动 lint。"""
+    page = _orch_page(a.page)
+    if a.from_ == "-":
+        rows = []
+        for ln in sys.stdin.read().splitlines():
+            if not ln.strip():
+                continue
+            c = [x.strip() for x in ln.split("|")]
+            if len(c) != 4 or not all(c):
+                raise Fail(f"关系行格式须为 a | 关系 | b | 理由: {ln}")
+            rows.append(c)
+    else:
+        if not (a.a and a.kind and a.b):
+            raise Fail("用法: orch relate <page> <a> <依赖|串行|独立> <b> [理由] | --from -")
+        rows = [(a.a, a.kind, a.b, a.reason)]
+    for _, kind, _, _ in rows:
+        if kind not in _REL_KINDS:
+            raise Fail(f"关系值非法: {kind}（{'/'.join(_REL_KINDS)}）")
+    text, h = wiki_read_page(page)
+    for x, kind, y, why in rows:
+        text = upsert_relation(text, x, kind, y, why)
+    wiki_write_page(page, text, "overwrite", h)
+    return write_then_lint(page)
+
+
+def run_orch_bind(a):
+    """agora orch bind：先对全部 label=tid 跑 E10 先验（一个不合法就一个都
+    不写），再一次读 hash、逐个回填 tid、CAS overwrite、写后自动 lint。"""
+    page = _orch_page(a.page)
+    text, h = wiki_read_page(page)
+    repos = {t["label"]: t["repo"] for t in parse_sheet(text)["tasks"]}
+    binds = []
+    for spec in a.pairs:
+        lb, sep, tid = spec.partition("=")
+        if not sep or not lb or not tid:
+            raise Fail(f"绑定格式须为 label=tid: {spec}")
+        if lb not in repos:
+            raise Fail(f"页内无此任务行: {lb}")
+        binds.append((lb, tid))
+    for lb, tid in binds:
+        check_bind(tid, repos[lb])
+    for lb, tid in binds:
+        text = set_tid(text, lb, tid)
+    wiki_write_page(page, text, "overwrite", h)
+    return write_then_lint(page)
+
+
+def run_orch_note(a):
+    """agora orch note：留痕一行（append＋CAS，恒为文件尾）；E11 拒写退出 2。"""
+    page = _orch_page(a.page)
+    text, h = wiki_read_page(page)
+    try:
+        append = with_note(text, note_line(a.type, a.text, time.time()))
+    except ValueError as e:
+        raise Fail(str(e)) from None
+    wiki_write_page(page, append, "append", h)
+    return write_then_lint(page)
+
+
 def _orch_parsers(sub) -> None:
     """orch 族 CLI（F242 起步只挂 lint）：编排计划助手——后续 plan/relate/
     bind/note 等子命令在此追加（写面见设计 §5.8）。"""
     fmt = argparse.RawDescriptionHelpFormatter
     o = sub.add_parser(
-        "orch", help="编排计划助手（编排单解析/lint，纯离线起步）",
+        "orch", help="编排计划助手（编排单解析/lint/写入）",
         description="编排计划助手：以 wiki 编排单为数据面——解析＋lint（F242"
-                    " 纯离线）；plan/relate/bind/note 等按实施计划逐任务追加。",
-        epilog="退出码：0＝成功；1＝lint 有 error；2＝用法错/页不存在",
+                    " 纯离线）；new/relate/bind/note 写面（F243，CAS 写入、先验"
+                    "后写、写后自动 lint）；plan 等按实施计划逐任务追加。",
+        epilog="退出码：0＝成功；1＝lint 有 error；2＝用法错/CAS 或前置拒绝"
+               "（未写入）；3＝已写入但 lint 有 error",
         formatter_class=fmt)
     os_ = o.add_subparsers(dest="orch_cmd", required=True, metavar="command")
     lp = os_.add_parser(
@@ -585,6 +849,52 @@ def _orch_parsers(sub) -> None:
     lp.add_argument("--json", action="store_true", help="机器可读 JSON 形态（findings 列表）")
     lp.add_argument("--home", metavar="DIR", help="plaza 目录（缺省 $AGORA_HOME/指针/缺省 plaza）")
     lp.set_defaults(fn=run_orch_lint)
+    n = os_.add_parser(
+        "new", help="建编排单（骨架或 stdin 整页；CAS 空串 hash：页已存在即拒）",
+        description="建编排单 orch/<topic>-<YYYYMMDD>.md：无 --from 写骨架"
+                    "（保证 ## 留痕 是末节）；--from - 读 stdin 整页先 lint，"
+                    "有 error 拒写退出 1。写入经 /v3/wiki_write（CAS 建页），"
+                    "页已存在零写入即拒（退出 2）。",
+        formatter_class=fmt)
+    n.add_argument("topic", help="主题（页名＝orch/<topic>-<日期>.md）")
+    n.add_argument("--title", help="标题（缺省用 topic）")
+    n.add_argument("--date", default=time.strftime("%Y%m%d"), help="日期 YYYYMMDD（缺省今天）")
+    n.add_argument("--from", dest="from_", nargs="?", const="-", metavar="SRC",
+                   help="从 stdin 读整页（仅支持 -）")
+    n.set_defaults(fn=run_orch_new)
+    r = os_.add_parser(
+        "relate", help="关系表 upsert（CAS overwrite，写后自动 lint）",
+        description="写一条关系（无序对识别，同对旧行替换；独立行按 label 字典"
+                    "序存放）或 --from - 批量（每行 a | 关系 | b | 理由）。缺 "
+                    "## 关系 节时自动插节；写后重读 lint，有 error 退出 3。",
+        formatter_class=fmt)
+    r.add_argument("page", metavar="page", help="编排单页名（不带 orch/ 前缀与 .md）")
+    r.add_argument("a", nargs="?", help="任务 label（关系起点；独立行会按字典序归位）")
+    r.add_argument("kind", nargs="?", help="关系值：依赖|串行|独立")
+    r.add_argument("b", nargs="?", help="任务 label（关系终点）")
+    r.add_argument("reason", nargs="?", default="", help="理由（缺省空）")
+    r.add_argument("--from", dest="from_", nargs="?", const="-", metavar="SRC",
+                   help="从 stdin 批量读关系行（仅支持 -）")
+    r.set_defaults(fn=run_orch_relate)
+    bd = os_.add_parser(
+        "bind", help="回填任务 tid（E10 先验后写，写后自动 lint）",
+        description="回填机读块任务行的 tid 列：先对全部 label=tid 查权威明细"
+                    "（/v3/board）验任务存在与仓相符，一个不合法就一个都不写"
+                    "（退出 2）；CAS 冲突退出 2；写后 lint 有 error 退出 3。",
+        formatter_class=fmt)
+    bd.add_argument("page", metavar="page", help="编排单页名（不带 orch/ 前缀与 .md）")
+    bd.add_argument("pairs", nargs="+", metavar="label=tid", help="任务号绑定，如 alpha=ag-abc123")
+    bd.set_defaults(fn=run_orch_bind)
+    nt = os_.add_parser(
+        "note", help="留痕追加（append＋CAS，恒为文件尾）",
+        description="追加一行留痕 - <YYYY-MM-DD HH:MM> <type> | <text>：机读"
+                    "单写进末节留痕（缺节连节标题一起追加）；留痕不在末节（E11）"
+                    "拒写退出 2；散文单纯尾追加。写后重读 lint。",
+        formatter_class=fmt)
+    nt.add_argument("page", metavar="page", help="编排单页名（不带 orch/ 前缀与 .md）")
+    nt.add_argument("--type", choices=("偏离", "裁决", "收口", "换班"), required=True, help="留痕类型")
+    nt.add_argument("text", help="留痕正文")
+    nt.set_defaults(fn=run_orch_note)
 
 
 def _timeout_arg(v):
