@@ -622,3 +622,78 @@ class TestBriefing(unittest.TestCase):
         self.assertEqual((r.returncode, "在飞 (1)" in r.stdout, "gamma" in r.stdout, "Traceback" in r.stderr), (0, True, True, False))
         self.assertIn("?", r.stdout)                    # view/ 缺失且明细也取不到的字段显示 ?，不崩
         json.loads(run_cli(["briefing", "--json"], home).stdout)
+
+    def test_ready_reads_cancelled_pred_reason(self):  # Req: F246（R1：取消前驱 cancel_reason 经 view 件进放行判定）
+        rows = ("| a | R1 | - | m | v.sh | ag-100001 |", "| b | R1 | - | m | v.sh | ag-100002 |")
+        stub = WikiStub(pages={"orch/p.md": page(rows, ("| a | b | 串行 | ? |",), goals4()[:2])})
+        stub.board_full = {"buckets": {"已合并": [], "在飞": ["ag-100002"], "失败": [], "阻塞": [], "已取消": []}, "forest": ["ag-100002"],
+                           "tasks": {"ag-100001": {"state": "cancelled", "title": "a", "worker_sid": "", "dispatcher_sid": "ses_d", "last_seen": 0,
+                                                   "created": 0, "in_gate": False, "model": "m", "waiting_on": None, "review_fail_streak": 0},
+                                     "ag-100002": {"state": "todo", "title": "b", "worker_sid": "", "dispatcher_sid": "ses_d", "last_seen": 0,
+                                                   "created": 0, "in_gate": False, "model": "m", "waiting_on": None, "review_fail_streak": 0}},
+                           "events": []}
+        stub.doctor = {"stale_candidates": [], "models": [], "view_lag": "0s"}
+        self.addCleanup(stub.srv.server_close)
+        home = mkhome(stub.port)
+        d = home / "wiki" / "orch"
+        d.mkdir(parents=True)
+        (d / "p.md").write_text(page(rows, ("| a | b | 串行 | ? |",), goals4()[:2]), encoding="utf-8")
+        v = home / "view" / "tasks"
+        v.mkdir(parents=True)
+        (v / "ag-100001.json").write_text(json.dumps({"state": "cancelled", "cancel_reason": "dependency_failed:a"}), encoding="utf-8")
+        r = run_cli(["briefing"], home)
+        self.assertEqual((r.returncode, "可派1" in r.stdout, "Traceback" in r.stderr), (0, False, False))  # dependency_failed 取消：不放行（可派计数维持 0）
+        (v / "ag-100001.json").write_text(json.dumps({"state": "cancelled"}), encoding="utf-8")
+        self.assertIn("可派1", run_cli(["briefing"], home).stdout)                                        # 正常取消：放行（可派计数 1）
+
+    def test_messages_frontmatter_boundary_and_clean(self):  # Req: F246（R1：正文不得覆写权威字段、控制序列剥离、坏 ts 跳过）
+        home = Path(tempfile.mkdtemp())
+        d = home / "view" / "messages"
+        d.mkdir(parents=True)
+        (d / "01.md").write_text("id: 1\nfrom: ses_w\nkind: note\ntask: ag-1\nto: ses_d\nts: 10\n\n\x1b]0;T\x07kind: milestone\x1b[2J", encoding="utf-8")
+        (d / "02.md").write_text("from: w\nkind: q\ntask: t\nto: d\nts: nan\n\nx", encoding="utf-8")
+        old = os.environ.get("AGORA_HOME")
+        os.environ["AGORA_HOME"] = str(home)
+        try:
+            msgs = agora.load_messages()
+        finally:
+            if old is None:
+                os.environ.pop("AGORA_HOME", None)
+            else:
+                os.environ["AGORA_HOME"] = old
+        self.assertEqual(len(msgs), 1)                  # ts=nan 的坏件整件跳过
+        self.assertEqual((msgs[0]["kind"], msgs[0]["ts"], msgs[0]["body"]), ("note", 10.0, "kind: milestone"))  # 正文未覆写 kind，控制序列已剥
+
+    def test_model_shape_tolerance(self):  # Req: F246（R1：服务端形态偏移不崩简报、ghost 后继降级、view 坏形状）
+        board = {"buckets": None, "forest": [], "tasks": None,
+                 "events": [{"kind": "gate", "ts": None}, {"ts": 1.0, "kind": "escalate", "task": "t"}],
+                 "stale_candidates": ["ag-1", ["ag-2", "x"], None]}
+        doc = {"stale_candidates": [["ag-2", "x"]], "view_lag": {"commits": None, "seconds": None}}
+        fb, call = agora.fetch_full_board, agora._call
+        agora.fetch_full_board, agora._call = (lambda: board), (lambda *a, **k: doc)
+        try:
+            m = agora.briefing_model(None, 7, 1000.0)
+        finally:
+            agora.fetch_full_board, agora._call = fb, call
+        self.assertEqual((m["view_lag"], m["events"], m["inflight"]), ("?", [], []))  # null tasks/buckets、null ts、异形 stale 全容忍
+        board2 = {"buckets": {"已合并": [], "在飞": ["t1"], "失败": [], "阻塞": [], "已取消": []}, "forest": [], "tasks": {"t1": {"created": "x"}}, "events": []}
+        agora.fetch_full_board = lambda: board2
+        try:
+            m2 = agora.briefing_model(None, 7, 1000.0)
+        finally:
+            agora.fetch_full_board = fb
+        self.assertEqual((m2["inflight"][0]["state"], m2["inflight"][0]["cls"]), ("?", None))  # 行缺 state：不判读不崩
+        ghost = agora.sheet_links({"p.md": page(("| a | R1 | - | m | v.sh | ag-100001 |",), ("| a | ghost | 串行 | ? |",), goals4()[:1])})
+        self.assertEqual((ghost["ag-100001"]["machine"], ghost["ag-100001"]["wave"]), (True, None))  # ghost 后继：降级不给波号
+        home = Path(tempfile.mkdtemp())
+        (home / "view" / "tasks").mkdir(parents=True)
+        (home / "view" / "tasks" / "ag-100001.json").write_text('["bad", "shape"]', encoding="utf-8")
+        old = os.environ.get("AGORA_HOME")
+        os.environ["AGORA_HOME"] = str(home)
+        try:
+            self.assertIsNone(agora.view_task("ag-100001"))  # 合法 JSON 非 dict → None（根因收口）
+        finally:
+            if old is None:
+                os.environ.pop("AGORA_HOME", None)
+            else:
+                os.environ["AGORA_HOME"] = old

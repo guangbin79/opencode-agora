@@ -1133,13 +1133,14 @@ def render_impact(m, sheet, label, states):
 
 
 def view_task(tid):
-    """读 <home>/view/tasks/<tid>.json → dict；缺文件或坏 JSON → None。plan 的
-    状态面走 board full（不可达按空处理，见 run_orch_plan），本函数供 briefing
-    （T5）等视图面消费。"""
+    """读 <home>/view/tasks/<tid>.json → dict；缺文件或坏 JSON/非对象 →
+    None（briefing 等视图面消费，坏形状不外溢）。plan 的状态面走 board
+    full（不可达按空处理，见 run_orch_plan）。"""
     try:
-        return json.loads((Path(_home_from()) / "view" / "tasks" / f"{tid}.json").read_text(encoding="utf-8"))
+        row = json.loads((Path(_home_from()) / "view" / "tasks" / f"{tid}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return row if isinstance(row, dict) else None
 
 
 def fetch_full_board():
@@ -1422,25 +1423,34 @@ _LIVE = frozenset(("dispatched", "running", "done", "verify_failed", "reopened",
 _MILESTONE_NOTE = "关键节点"  # worker note 视作里程碑的正文前缀
 
 
+def _clean(s):
+    """剥 worker 可控文本里的控制序列（ESC/CSI/OSC＋C0/C1/DEL）：简报是
+    人读的监督面，终端渲染不得被 body/留痕改写（清屏/改标题/伪链接）。"""
+    return re.sub(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))|[\x00-\x1f\x7f-\x9f]", "", s)
+
+
 def load_messages():
-    """view/messages/*.md → 消息行列表：frontmatter id/from/kind/task/to/ts
-    ＋正文首行（坏件跳过；目录缺席 → 空表，离线可容忍）。"""
+    """view/messages/*.md → 消息行列表：frontmatter（止于首个空行）id/from/
+    kind/task/to/ts＋正文首行（坏件跳过；目录缺席 → 空表，离线可容忍）。
+    正文永不入 head：worker body 里的 key: value 行不得覆写权威字段。"""
     d = Path(_home_from()) / "view" / "messages"
     out = []
     for p in (sorted(d.glob("*.md")) if d.is_dir() else []):
         try:
-            head, body = {}, ""
-            for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-                m = re.match(r"([a-z_]+):(.*)", line)
+            rows = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            head, i = {}, 0
+            while i < len(rows) and rows[i].strip():
+                m = re.match(r"([a-z_]+):(.*)", rows[i])
                 if m:
                     head[m.group(1)] = m.group(2).strip()
-                elif line.strip():
-                    body = line.strip()
-                    break
-            if {"from", "kind", "task", "to", "ts"} <= head.keys():
+                i += 1
+            while i < len(rows) and not rows[i].strip():
+                i += 1
+            body = rows[i].strip() if i < len(rows) else ""
+            ts = float(head["ts"]) if {"from", "kind", "task", "to", "ts"} <= head.keys() else None
+            if ts is not None and ts == ts and -1e308 < ts < 1e308:  # nan/inf 拒：下游 int() 崩简报
                 out.append({"id": head.get("id", ""), "from": head["from"], "kind": head["kind"],
-                            "task": head["task"], "to": head["to"],
-                            "ts": float(head["ts"]), "body": body})
+                            "task": head["task"], "to": head["to"], "ts": ts, "body": _clean(body)})
         except (OSError, ValueError):
             continue
     return out
@@ -1503,7 +1513,7 @@ def sheet_links(pages):
         s = parse_sheet(text)
         try:
             waves = wave_map(s)
-        except ValueError:  # 成环单 lint 已拦；简报降级不给波号
+        except (ValueError, KeyError):  # 成环/关系行引用缺失 label：lint 已拦，简报降级不给波号
             waves = {}
         for t in s["tasks"]:
             if t["tid"] and t["tid"] not in links:
@@ -1597,12 +1607,13 @@ def _fmt_age(sec):
 
 
 def _orch_pages():
-    """wiki/orch/*.md 直读（读页可直读文件，设计 §5.8）→ [(页名, 路径, 正文)]。"""
+    """wiki/orch/*.md 直读（读页可直读文件，设计 §5.8）→ [(页名, mtime, 正文)]；
+    stat 与读取同在 try 内（页中途被删整件跳过，不留 TOCTOU 窗）。"""
     d = Path(_home_from()) / "wiki" / "orch"
     out = []
     for p in (sorted(d.glob("*.md")) if d.is_dir() else []):
         try:
-            out.append((p.stem, p, p.read_text(encoding="utf-8", errors="replace")))
+            out.append((p.stem, p.stat().st_mtime, p.read_text(encoding="utf-8", errors="replace")))
         except OSError:
             continue
     return out
@@ -1624,10 +1635,17 @@ def _view_row(tid, cache):
 
 
 def _fmt_lag(v):
-    """doctor view_lag → 人读（dict 形态取秒；其余原样）。"""
+    """doctor view_lag → 人读（dict 形态取秒，非数值＝"?"——checkpoint 缺席
+    时 ledger_view 产出 {"seconds": None}，不崩）。"""
     if isinstance(v, dict):
-        return f"{v.get('seconds', 0):g}s"
+        n = v.get("seconds")
+        return f"{n:g}s" if isinstance(n, (int, float)) else "?"
     return str(v)
+
+
+def _num(v):
+    """数值收口：int/float（非 nan）原样，否则 0（服务端形态偏移防线）。"""
+    return v if isinstance(v, (int, float)) and v == v else 0
 
 
 def briefing_model(sids, days, now):
@@ -1642,25 +1660,34 @@ def briefing_model(sids, days, now):
     pages = _orch_pages()
     sheets = {p: parse_sheet(t) for p, _, t in pages}
     links = sheet_links({p: t for p, _, t in pages})
+    tasks = board.get("tasks") or {}
+    buckets = board.get("buckets") or {}
+    board = {"tasks": tasks, "buckets": buckets}  # 归一化后回灌：task_states/lineage/pool_active 同享 null 防线
     states = task_states(board)
-    tasks = board.get("tasks", {})
-    stale = {tid for tid, _ in (doc.get("stale_candidates") or [])}
+    stale = {x[0] for x in (doc.get("stale_candidates") or [])
+             if isinstance(x, (list, tuple)) and x}  # 形态偏移防线：元素非序列/空序列不入集
     par = lineage(board)
     dep = _depths(par)
     seen = []
     for k in ("在飞", "失败", "阻塞"):
-        for tid in board.get("buckets", {}).get(k, ()):
+        for tid in buckets.get(k, ()):
             if tid not in seen:
                 seen.append(tid)
     cache = {}
+    for l in links.values():  # 放行判定要读前驱 cancel_reason（仅 view 件有）：机读绑定前驱预热
+        s = sheets.get(l["page"])
+        if s is not None and l["machine"]:
+            for _, pt in _preds_tids(s, l["label"]):
+                if pt:
+                    _view_row(pt, cache)
     rows = []
-    for tid in sorted(seen, key=lambda t: (dep.get(t, 0), (tasks.get(t) or {}).get("created") or 0, t)):
+    for tid in sorted(seen, key=lambda t: (dep.get(t, 0), _num((tasks.get(t) or {}).get("created")), t)):
         t = tasks.get(tid) or {}
         link = links.get(tid)
         fs = (_view_row(tid, cache) or {}).get("fail_streak")
         rows.append({"tid": tid, "state": t.get("state", "?"),
-                     "cls": row_class(tid, t, stale, now) if t else None,
-                     "age": _fmt_age(now - t["created"]) if t.get("created") else "?",
+                     "cls": row_class(tid, t, stale, now) if t.get("state") else None,
+                     "age": _fmt_age(now - _num(t.get("created"))) if t.get("created") else "?",
                      "milestone": latest_milestone(msgs, tid)[:60],
                      "fails": fs if isinstance(fs, int) else "?",
                      "waiting_on": t.get("waiting_on"),
@@ -1672,18 +1699,18 @@ def briefing_model(sids, days, now):
     for v in order_violations(links, states, cache, sheets):
         acts.append({"kind": "顺序违背", "tid": v["tid"], "age": "",
                      "body": f"{v['label']} 在飞而前驱未放行: {v['preds']}"})
-    events = [{"age": _fmt_age(now - e.get("ts", 0)), "task": e.get("task") or "?",
-               "note": str(e.get("note") or e.get("reason") or e.get("kind") or "")[:60]}
+    events = [{"age": _fmt_age(now - _num(e.get("ts"))), "task": e.get("task") or "?",
+               "note": _clean(str(e.get("note") or e.get("reason") or e.get("kind") or ""))[:60]}
               for e in (board.get("events") or [])
-              if isinstance(e, dict) and now - e.get("ts", 0) <= 86400]
+              if isinstance(e, dict) and isinstance(e.get("ts"), (int, float)) and now - e["ts"] <= 86400]
     srows = []
-    for stem, path, text in sorted(pages, key=lambda x: -(x[1].stat().st_mtime or 0)):
-        if path.stat().st_mtime < now - days * 86400:
+    for stem, mtime, text in sorted(pages, key=lambda x: -x[1]):
+        if mtime < now - days * 86400:
             continue
         s = sheets[stem]
         try:
             m0 = plan_model(s, 0)
-        except ValueError:  # 成环降级（lint 已拦，简报不因坏单崩）
+        except (ValueError, KeyError):  # 成环/ghost label 降级（lint 已拦，简报不因坏单崩）
             m0 = {"pending": 0, "wavemap": {}, "depth": 0}
         pg = [l for l in links.values() if l["page"] == stem]
         bound = [l for l in pg if l["machine"]]
@@ -1693,8 +1720,8 @@ def briefing_model(sids, days, now):
                       "ready": sum(1 for l in bound if is_ready(l, states, cache, sheets)),
                       "inflight": sum(1 for l in pg if states.get(l["tid"]) in _LIVE),
                       "unbuilt": sum(1 for t in s["tasks"] if not t["tid"]),
-                      "pending": m0["pending"], "notes": [n[:100] for n in s["notes"][-3:]]})
-    merged = board.get("buckets", {}).get("已合并", ())
+                      "pending": m0["pending"], "notes": [_clean(n)[:100] for n in s["notes"][-3:]]})
+    merged = buckets.get("已合并", ())
     recent = [(tid, str((_view_row(tid, cache) or {}).get("commit") or "?")[:7])
               for tid in merged[-3:]]
     return {"ts": now, "sids": sids, "days": days, "view_lag": _fmt_lag(doc.get("view_lag")),
@@ -1702,7 +1729,7 @@ def briefing_model(sids, days, now):
                             sum(1 for tid in seen if (tasks.get(tid) or {}).get("state") != "todo")),
             "events": events[-5:], "actions": acts, "inflight": rows, "sheets": srows,
             "terminal": {"merged": len(merged),
-                         "cancelled": len(board.get("buckets", {}).get("已取消", ())), "recent": recent}}
+                         "cancelled": len(buckets.get("已取消", ())), "recent": recent}}
 
 
 def render_briefing(m, full=False):
