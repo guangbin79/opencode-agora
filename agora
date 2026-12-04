@@ -342,7 +342,7 @@ def run_status(a):
 # --- 编排计划助手（orch 族，F242）：解析与 lint 纯离线；plan/apply 等按实施计划逐任务接力 ---
 
 _LABEL_RE = r"[a-z0-9][a-z0-9-]{0,39}"
-_TID_RE = r"ag-[0-9a-z]{6}"
+_TID_RE = r"ag-[0-9a-f]{6}"  # 真实账本 view 件名全为小写十六进制（F250）：占位符 ag-xxxxxx 不算任务号
 _TASK_COLS = ("label", "repo", "paths", "model", "verify", "tid")
 _REL_COLS = ("a", "b", "关系", "理由")
 _REL_KINDS = ("依赖", "串行", "独立")
@@ -1370,7 +1370,7 @@ def _dispatch_start(tid, cache):
                 and isinstance(e.get("ts"), (int, float))), default=None)
 
 def _review_total(s):
-    """总历时文案：全部终态＝合计；否则进行中，已历时最长一行。"""
+    """总历时文案：全部终态＝墙钟跨度（最晚终点−最早起点，F249）；否则进行中，已历时最长一行。"""
     return (fmt_duration(s["total_duration"]) if s["total_duration"] is not None
             else f"进行中，已历时 {s['elapsed']}")
 
@@ -1718,7 +1718,8 @@ def _depths(par):
 
 def sheet_links(pages):
     """{页名: 正文} → tid ⇒ Link{tid,page,label,wave,machine}：机读块绑定
-    权威；散文 tid 抽取只对没有任何绑定的 tid 生效（设计 §5.7）。"""
+    权威——先全页注册机读绑定，散文抽取只对无任何绑定的 tid 生效（跨页
+    亦然，F250 评审环 R1；设计 §5.7）。"""
     links = {}
     for name, text in pages.items():
         pg = Path(name).stem
@@ -1731,9 +1732,11 @@ def sheet_links(pages):
             if t["tid"] and t["tid"] not in links:
                 links[t["tid"]] = {"tid": t["tid"], "page": pg, "label": t["label"],
                                    "wave": waves.get(t["label"]), "machine": True}
+    for name, text in pages.items():
         for tid in tids_in_text(text):
             if tid not in links:
-                links[tid] = {"tid": tid, "page": pg, "label": None, "wave": None, "machine": False}
+                links[tid] = {"tid": tid, "page": Path(name).stem, "label": None,
+                              "wave": None, "machine": False}
     return links
 
 
@@ -1937,7 +1940,8 @@ def briefing_model(sids, days, now):
                "note": _clean(str(e.get("note") or e.get("reason") or e.get("kind") or ""))[:60]}
               for e in (board.get("events") or [])
               if isinstance(e, dict) and isinstance(e.get("ts"), (int, float)) and now - e["ts"] <= 86400
-              and (pool is None or e.get("task") in pool)]
+              and (pool is None or e.get("task") in pool)
+              and (tasks.get(e.get("task")) or {}).get("state") not in TERMINAL]  # 已终态任务的升级事件不进处置区（F250）
     srows = []
     for stem, mtime, text in sorted(pages, key=lambda x: -x[1]):
         if mtime < now - days * 86400:
@@ -1949,11 +1953,12 @@ def briefing_model(sids, days, now):
             m0 = {"pending": 0, "wavemap": {}, "depth": 0}
         pg = [l for l in links.values() if l["page"] == stem]
         bound = [l for l in pg if l["machine"]]
+        assoc = bound if s["has_block"] else pg  # 机读单只认块内绑定（留痕 tid 不算），散文单维持全量（F250）
         srows.append({"page": stem, "kind": "机读" if s["has_block"] else "散文",
-                      "tasks": len(s["tasks"]) or len(tids_in_text(text)), "bound": len(bound),
+                      "tasks": len(bound) if s["has_block"] else len(tids_in_text(text)), "bound": len(bound),
                       "wave": max(m0["wavemap"].values()) if m0["wavemap"] else 0, "depth": m0["depth"],
                       "ready": sum(1 for l in bound if is_ready(l, states, cache, sheets)),
-                      "inflight": sum(1 for l in pg if states.get(l["tid"]) in _LIVE),
+                      "inflight": sum(1 for l in assoc if states.get(l["tid"]) in _LIVE),
                       "unbuilt": sum(1 for t in s["tasks"] if not t["tid"]),
                       "pending": m0["pending"], "notes": [_clean(n)[:100] for n in s["notes"][-3:]]})
     merged = buckets.get("已合并", ())
@@ -2011,11 +2016,13 @@ def render_briefing(m, full=False):
             cells.append(f"波{r['wave']}")
         cells.append(f"[{r['page']}] {r['label']}" if r["label"] else "[无编排单]")
         lines.append(" ".join(cells))
-    if m["sheets"]:
+    sheets = [s for s in m["sheets"] if s["tasks"]]  # 零任务页不进人读面（F250：--json 模型照旧保留）
+    if sheets:
         lines.append(f"活跃编排单 ({m['days']}d)")
-        for s in m["sheets"]:
+        for s in sheets:
             if s["kind"] == "机读":
-                lines.append(f"  {s['page']} 机读 任务{s['tasks']} · 已回填{s['bound']} · "
+                # 已回填不再单列（F250 评审环 R1）：机读单 任务 即回填数，与未建不同基数并排易误读
+                lines.append(f"  {s['page']} 机读 任务{s['tasks']} · "
                              f"波{s['wave']}/深{s['depth']} · 可派{s['ready']} · 在飞{s['inflight']} · "
                              f"未建{s['unbuilt']} · 待判{s['pending']}")
             else:

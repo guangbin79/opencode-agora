@@ -95,6 +95,10 @@ class TestParse(unittest.TestCase):
         s2 = agora.parse_sheet(example + "散文单：ag-def456 merged\n")
         self.assertEqual((s2["has_block"], s2["tasks"]), (False, []))  # 设计文档式围栏示例不认成机读单
 
+    def test_tid_regex_rejects_placeholder(self):  # Req: F250：真实账本 242 个 view 文件名全匹配 ag-[0-9a-f]{6}，正则收紧十六进制
+        self.assertEqual(agora.tids_in_text("留痕：已另建修复单 ag-xxxxxx，实际接 ag-abc123、非 hex ag-abc12z"),
+                         ["ag-abc123"])
+
     def test_crlf_bom_spaces_escapes_unicode(self):  # Req: F242
         row = "| alpha | 仓 A | src/甲 b.cpp \\|x  | m/flash | scripts/va.sh  | - |"
         txt = "\ufeff" + page((row,), (), GOALS_OK[:1]).replace("\n", "\r\n")
@@ -794,8 +798,8 @@ class TestBriefing(unittest.TestCase):
         home = mkhome(0)
         v = home / "view" / "tasks"
         v.mkdir(parents=True)
-        for tid, commit, ms in (("ag-000001", "c1", 9000), ("ag-000002", "c2", 8000),
-                                ("ag-000004", "c4", 100), ("ag-000005", "c5", 200)):
+        for tid, commit, ms in (("ag-000001", "c1", 100), ("ag-000002", "c2", 8000),
+                                ("ag-000004", "c4", 200), ("ag-000005", "c5", 9000)):
             (v / f"{tid}.json").write_text(json.dumps({"commit": commit, "delivery": {"delivered_at_ms": ms}}), encoding="utf-8")
         (v / "ag-000003.json").write_text(json.dumps({"commit": "c3", "updated_ms": 7000}), encoding="utf-8")  # 缺交付时刻退 updated_ms
         old = os.environ.get("AGORA_HOME")
@@ -812,9 +816,9 @@ class TestBriefing(unittest.TestCase):
             else:
                 os.environ["AGORA_HOME"] = old
         shutil.rmtree(home, True)
-        # 时间倒序 top3＝1,2,3；旧码取桶尾 ag-3/4/5（任务号序）即红
+        # 交付倒序 top3＝5,2,3；任务号升序 top3＝1,2,3——两序不同，按任务号排的变异体必红（F250 盲区修复）
         self.assertEqual(m["terminal"]["recent"],
-                         [("ag-000001", "c1"), ("ag-000002", "c2"), ("ag-000003", "c3")])
+                         [("ag-000005", "c5"), ("ag-000002", "c2"), ("ag-000003", "c3")])
 
     def test_escalation_events_filtered_by_viewpoint(self):  # Req: F249
         board = {"buckets": {"已合并": [], "在飞": [], "失败": [], "阻塞": [], "已取消": []}, "forest": [],
@@ -833,6 +837,76 @@ class TestBriefing(unittest.TestCase):
             agora.fetch_full_board, agora._call = fb, call
         self.assertEqual([e["task"] for e in mine["events"]], ["ag-000001", "ag-000002"])  # 视角池内才列
         self.assertEqual(len(everyone["events"]), 3)  # --all（sids None）全列
+
+    def test_escalation_events_skip_terminal_tasks(self):  # Req: F250：已终态（merged/closed/blocked/cancelled）任务的升级事件不再进处置区
+        board = {"buckets": {"已合并": [], "在飞": [], "失败": [], "阻塞": [], "已取消": []}, "forest": [],
+                 "tasks": {"ag-000001": {"state": "merged"}, "ag-000002": {"state": "blocked"},
+                           "ag-000003": {"state": "closed"}, "ag-000004": {"state": "cancelled"},
+                           "ag-000005": {"state": "running"}},
+                 "events": [{"ts": 500.0, "kind": "escalate", "task": t} for t in
+                            ("ag-000001", "ag-000002", "ag-000003", "ag-000004", "ag-000005")]}
+        fb, call = agora.fetch_full_board, agora._call
+        agora.fetch_full_board = lambda: board
+        agora._call = lambda *a, **k: {"stale_candidates": [], "view_lag": "0s"}
+        try:
+            m = agora.briefing_model(None, 7, 1000.0)
+        finally:
+            agora.fetch_full_board, agora._call = fb, call
+        self.assertEqual([e["task"] for e in m["events"]], ["ag-000005"])  # 四种终态全滤，非终态保留（视角/24h/5 条口径不动）
+
+    def test_machine_sheet_ignores_tids_in_notes(self):  # Req: F250：机读单任务只认机读块绑定，留痕 tid 不计入任务/在飞；散文单维持现状
+        machine = page(("| alpha | RepoA | src/a.cpp | m/flash | pending | ag-100001 |",),
+                       goal_pairs=(("alpha", tail("做 A。")),),
+                       notes=("- 已另建修复单 ag-100002",))
+        board = {"buckets": {"已合并": [], "在飞": ["ag-100002", "ag-100003"], "失败": [], "阻塞": [], "已取消": []},
+                 "forest": [],
+                 "tasks": {"ag-100001": {"state": "todo"}, "ag-100002": {"state": "running"},
+                           "ag-100003": {"state": "running"}},
+                 "events": []}
+        home = mkhome(0)
+        (home / "wiki" / "orch").mkdir(parents=True)
+        (home / "wiki" / "orch" / "p.md").write_text(machine, encoding="utf-8")
+        (home / "wiki" / "orch" / "q.md").write_text("跟进 ag-100003 的进度。\n", encoding="utf-8")
+        old = os.environ.get("AGORA_HOME")
+        os.environ["AGORA_HOME"] = str(home)
+        fb, call = agora.fetch_full_board, agora._call
+        agora.fetch_full_board = lambda: board
+        agora._call = lambda *a, **k: {"stale_candidates": [], "view_lag": "0s"}
+        try:
+            m = agora.briefing_model(None, 7, 1000.0)
+        finally:
+            agora.fetch_full_board, agora._call = fb, call
+            if old is None:
+                os.environ.pop("AGORA_HOME", None)
+            else:
+                os.environ["AGORA_HOME"] = old
+        shutil.rmtree(home, True)
+        s = {r["page"]: r for r in m["sheets"]}
+        self.assertEqual((s["p"]["tasks"], s["p"]["inflight"]), (1, 0))  # 旧码在飞 1（留痕 tid 计入）→ 红
+        self.assertEqual((s["q"]["tasks"], s["q"]["inflight"]), (1, 1))  # 散文单维持现状
+        live = {r["tid"]: r for r in m["inflight"]}
+        self.assertIsNone(live["ag-100002"]["label"])  # 该 tid 在飞行仍标无编排单，与单计数同源后两处一致
+        links = agora.sheet_links({"a.md": "散文页先提 ag-100004\n",
+                                   "z.md": page(("| alpha | RepoA | src/a.cpp | m/flash | pending | ag-100004 |",),
+                                                goal_pairs=(("alpha", tail("做 A。")),), notes=None)})
+        self.assertEqual((links["ag-100004"]["machine"], links["ag-100004"]["page"]), (True, "z"))  # 机读绑定跨页权威（评审环 R1）
+
+    def test_briefing_hides_empty_sheets(self):  # Req: F250：人读「活跃编排单」不显示零任务页（--json 模型照旧保留）
+        empty_m = {"page": "empty_m", "kind": "机读", "tasks": 0, "bound": 0, "wave": 0, "depth": 0,
+                   "ready": 0, "inflight": 0, "unbuilt": 0, "pending": 0, "notes": []}
+        empty_p = {"page": "empty_p", "kind": "散文", "tasks": 0, "bound": 0, "wave": 0, "depth": 0,
+                   "ready": 0, "inflight": 0, "unbuilt": 0, "pending": 0, "notes": []}
+        real = {"page": "real", "kind": "散文", "tasks": 2, "bound": 0, "wave": 0, "depth": 0,
+                "ready": 0, "inflight": 1, "unbuilt": 0, "pending": 0, "notes": []}
+        m = {"ts": 0, "sids": [], "days": 7, "view_lag": "0s", "pool_active": 0, "events": [],
+             "actions": [], "inflight": [], "sheets": [empty_m, empty_p, real],
+             "terminal": {"merged": 0, "cancelled": 0, "recent": []}}
+        out = agora.render_briefing(m)
+        self.assertNotIn("empty_m", out)
+        self.assertNotIn("empty_p", out)
+        self.assertIn("real 散文 任务2", out)
+        self.assertNotIn("活跃编排单", agora.render_briefing(dict(m, sheets=[empty_m, empty_p])))  # 全空连节头都不出
+        self.assertEqual(len(m["sheets"]), 3)  # 模型不动：--json 照旧
 
     def test_render_clips_long_line_before_fold(self):  # Req: F249（可选11）：先截断字段再折叠
         row = {"tid": "ag-000001", "state": "running", "cls": None, "age": "1h", "milestone": "",
