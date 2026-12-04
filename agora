@@ -23,6 +23,7 @@ $AGORA_HOME/.agora/{root.token,service.json}，零直读状态文件、零格式
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -303,6 +304,289 @@ def run_status(a):
     return 0
 
 
+# --- 编排计划助手（orch 族，F242）：解析与 lint 纯离线；plan/apply 等按实施计划逐任务接力 ---
+
+_LABEL_RE = r"[a-z0-9][a-z0-9-]{0,39}"
+_TID_RE = r"ag-[0-9a-z]{6}"
+_TASK_COLS = ("label", "repo", "paths", "model", "verify", "tid")
+_REL_COLS = ("a", "b", "关系", "理由")
+_REL_KINDS = ("依赖", "串行", "独立")
+_ORCH_BEGIN = "<!-- orch:begin -->"  # 机读块围栏（设计 §5.2）
+_ORCH_END = "<!-- orch:end -->"
+_E8_PARTS = ("开工纪律", "终态纪律", "post(kind=done", "post(kind=question", "评审环")
+
+
+def _cells(line):
+    """按未转义 | 切分一行；\\| 还原为字面 |，其余反斜杠保持原样。"""
+    out, cur, esc = [], [], False
+    for ch in line:
+        if esc:
+            if ch == "|":  # 还原为字面 |；紧邻其前的空白并入转义（契约：src/甲 b.cpp \|x → src/甲 b.cpp|x）
+                if cur and cur[-1] == " ":
+                    cur.pop()
+                cur.append("|")
+            else:
+                cur.append("\\" + ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == "|":
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if esc:
+        cur.append("\\")
+    out.append("".join(cur))
+    return out
+
+
+def _row_cells(line):
+    """一行表格 → 数据单元格（去首尾空白；围栏管道归空）。"""
+    s = line.strip()
+    cells = _cells(s)
+    if s.startswith("|"):
+        cells = cells[1:]
+    if s.endswith("|") and not s.endswith("\\|"):  # 行尾 \| 是转义数据（F242 契约），非围栏
+        cells = cells[:-1]
+    return [c.strip() for c in cells]
+
+
+def _table_rows(lines, cols, errors, what):
+    """管道表数据行：首 | 行作表头校验，跳过分隔行；列名不符/行宽不齐记 errors（lint 转 E1）。"""
+    body = [l for l in lines if l.strip().startswith("|")]
+    if not body:
+        errors.append(f"{what}：无表格行")
+        return []
+    head = _row_cells(body[0])
+    if head != list(cols):
+        errors.append(f"{what}表头列名不符: {'|'.join(head)}")
+    rows = []
+    for idx, l in enumerate(body[1:]):
+        cells = _row_cells(l)
+        if idx == 0 and cells and all(set(c) <= set("-: ") for c in cells):
+            continue  # 分隔行只在表头紧后一位（GFM）；全 "-" 占位数据行照常 lint
+        if len(cells) != len(cols):
+            errors.append(f"{what}行列数不齐（{len(cells)}≠{len(cols)}）")
+            continue
+        rows.append(cells)
+    return rows
+
+
+def parse_sheet(text: str) -> dict:
+    """编排单解析（F242 纯函数）：机读块→tasks、关系表→relations，goals/
+    留痕/sections 按页收集；块结构损坏记 errors（lint_sheet 转 E1）。
+
+    先去 BOM、归一 CRLF/CR 为 \\n 再切行；散文单 has_block=False、零结构产出。
+    """
+    lines = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    sheet = {"has_block": False, "tasks": [], "relations": [], "goals": {},
+             "notes": [], "sections": [], "errors": []}
+    errors = sheet["errors"]
+    begins = [i for i, l in enumerate(lines) if l.strip() == _ORCH_BEGIN]
+    ends = [i for i, l in enumerate(lines) if l.strip() == _ORCH_END]
+    blocked = bytearray(len(lines) + 1)  # 区间合并线性标记（终闸 C 册：防 begin×行数平方放大）
+    j = stray_end = unpaired_begin = 0
+    for b in begins:
+        if blocked[b]:
+            continue  # 已落在未闭合块/前块范围内
+        while j < len(ends) and ends[j] < b:
+            j += 1
+            stray_end += 1
+        for i in range(b, (ends[j] if j < len(ends) else len(lines)) + 1):
+            blocked[i] = 1
+        if j < len(ends):
+            j += 1  # 围栏 1:1 消耗——多出的 end 与没着落的 begin 都是围栏损坏（终闸 ocr）
+        else:
+            unpaired_begin += 1
+    stray_end += len(ends) - j
+    if begins:
+        sheet["has_block"] = True
+        if len(begins) > 1 or unpaired_begin or stray_end:
+            errors.append(f"机读块重复/围栏不配对（begin {len(begins)} 个 / end {len(ends)} 个）")
+        end = next((e for e in ends if e > begins[0]), len(lines))
+        sheet["tasks"] = [dict(zip(_TASK_COLS, cells))
+                          for cells in _table_rows(lines[begins[0] + 1:end], _TASK_COLS, errors, "任务表")]
+        for t in sheet["tasks"]:
+            t["paths"] = ([] if t["paths"] in ("", "-")
+                          else [p.strip() for p in t["paths"].split(";") if p.strip()])
+            for k in ("model", "verify", "tid"):
+                t[k] = "" if t[k] == "-" else t[k]
+    cur, bodies = None, {}
+    for i, l in enumerate(lines):
+        if blocked[i]:
+            continue
+        if l.startswith("## "):
+            cur = l[3:].strip()
+            sheet["sections"].append(cur)
+            bodies[cur] = []
+        elif cur is not None:
+            bodies[cur].append(l)
+    if "关系" in bodies:
+        sheet["relations"] = [{"a": c[0], "b": c[1], "kind": c[2], "reason": c[3]}
+                              for c in _table_rows(bodies["关系"], _REL_COLS, errors, "关系表")]
+    gbody, cur = {}, None
+    for l in bodies.get("goals", ()):
+        if l.startswith("### "):
+            cur = l[4:].strip()
+            gbody[cur] = []
+        elif cur is not None:
+            gbody[cur].append(l)
+    sheet["goals"] = {k: "\n".join(v).strip() for k, v in gbody.items()}
+    sheet["notes"] = [l[2:] for l in bodies.get("留痕", ()) if l.startswith("- ")]
+    return sheet
+
+
+def tids_in_text(text: str) -> list:
+    """正文里出现的 tid，按出现顺序去重。"""
+    out = []
+    for m in re.finditer(rf"(?<![0-9a-z]){_TID_RE}(?![0-9a-z])", text):
+        if m.group() not in out:
+            out.append(m.group())
+    return out
+
+
+def lint_sheet(sheet: dict) -> list:
+    """编排单 lint（F242 纯函数，码表见设计 §5.5）：Finding＝{code, level, msg}
+    ——error 档决定退出码 1；E10 在 bind 路径、W5 取当下时间，故在此收口。"""
+    out = []
+
+    def add(code, level, msg):
+        out.append({"code": code, "level": level, "msg": msg})
+
+    if not sheet["has_block"]:
+        add("E1", "error", f"无机读块（{_ORCH_BEGIN}）——散文单只读")
+    for err in sheet["errors"]:
+        add("E1", "error", err)
+    tasks, goals = sheet["tasks"], sheet["goals"]
+    labels = [t["label"] for t in tasks]
+    counts = {}
+    for lb in labels:
+        counts[lb] = counts.get(lb, 0) + 1
+    for t in tasks:
+        lb = t["label"]
+        if not re.fullmatch(_LABEL_RE, lb):
+            add("E2", "error", f"label 非法: {lb}")
+        if counts[lb] > 1:
+            add("E2", "error", f"label 重复: {lb}")
+        if lb not in goals:
+            add("E2", "error", f"任务 {lb} 缺 goal（### {lb}）")
+        if not t["model"]:
+            add("E6", "error", f"任务 {lb} model 为空（F55）")
+        if not t["verify"]:
+            add("E7", "error", f"任务 {lb} verify 为空且非 pending（F23）")
+        if not t["repo"] or ";" in t["repo"]:
+            add("E9", "error", f"任务 {lb} repo 非单一仓: {t['repo'] or '(空)'}")
+        v = t["verify"]
+        if v and (v.startswith(("cd ", "pushd")) or "$HOME" in v or "~" in v):
+            add("W1", "warn", f"任务 {lb} verify 依赖工作目录/主目录（F99 近似）: {v}")
+    for lb in goals:
+        if lb not in counts:
+            add("E2", "error", f"孤立 goal: {lb}（页内无同名任务行）")
+    for lb, g in goals.items():
+        if not all(p in g for p in _E8_PARTS) or not ("40位完整" in g or "40 位完整" in g):
+            add("E8", "error", f"goal {lb} 缺固定尾要素（开工纪律/终态纪律/question 停手/评审环/40 位完整 sha 要求）")
+    paths = {t["label"]: t["paths"] for t in tasks}
+    repos = {t["label"]: t["repo"] for t in tasks}
+    succ = {}
+    for r in sheet["relations"]:
+        a, b, kind = r["a"], r["b"], r["kind"]
+        if a == b:
+            add("E13", "error", f"关系行自环: {a}")
+            continue
+        if a not in counts or b not in counts:
+            add("E3", "error", f"关系行引用页内不存在的 label: {a} → {b}")
+            continue
+        if kind not in _REL_KINDS:
+            add("E13", "error", f"关系值非法: {kind}（{'/'.join(_REL_KINDS)}）")
+            continue
+        if kind == "独立":
+            # 改动面是仓根相对路径——异仓对同形路径不碰撞（终闸 ocr：E12 只限同仓对）
+            if repos[a] == repos[b] and any(x == y or x.startswith(y) or y.startswith(x)
+                                            for x in paths[a] for y in paths[b]):
+                add("E12", "error", f"{a} ↔ {b} 同仓声明独立但改动面重叠")
+        else:
+            succ.setdefault(a, []).append(b)
+    indeg = {lb: 0 for lb in counts}
+    for bs in succ.values():
+        for b in bs:
+            indeg[b] += 1
+    queue = [lb for lb, d in indeg.items() if d == 0]
+    seen = 0
+    while queue:
+        n = queue.pop()
+        seen += 1
+        for b in succ.get(n, ()):
+            indeg[b] -= 1
+            if indeg[b] == 0:
+                queue.append(b)
+    if counts and seen < len(indeg):
+        add("E4", "error", "依赖/串行关系成环")
+    if sheet["has_block"] and "留痕" in sheet["sections"] and sheet["sections"][-1] != "留痕":
+        add("E11", "error", "机读单的 ## 留痕 不是末节")
+    stamps = []
+    for n in sheet["notes"]:
+        m = re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", n)
+        if m:
+            try:
+                stamps.append(time.mktime(time.strptime(m.group(), "%Y-%m-%d %H:%M")))
+            except (ValueError, OverflowError):
+                pass
+    if stamps and time.time() - max(stamps) > 7 * 86400:
+        add("W5", "warn", "留痕超 7 天未更新")
+    return out
+
+
+def render_findings(findings: list) -> str:
+    """Finding 列表 → 人读文本；无发现给一行确认。"""
+    if not findings:
+        return "lint 无发现"
+    return "\n".join(f"{f['code']} [{f['level']}] {f['msg']}" for f in findings)
+
+
+def wiki_path(page: str, home: str | None = None) -> Path:
+    """页名（含 orch/ 前缀）→ <home>/wiki/<page>.md；home 缺省经 _home_from。"""
+    return Path(home or _home_from()) / "wiki" / f"{page}.md"
+
+
+def run_orch_lint(a) -> int:
+    """agora orch lint <page>：纯离线零联网（F242）。0＝无 error；1＝有 error
+    （warn 不影响）；页不存在 → Fail → 2。CLI 页名不带 orch/ 前缀，落位
+    <home>/wiki/orch/<page>.md。"""
+    page = a.page if a.page.startswith("orch/") else f"orch/{a.page}"
+    p = wiki_path(page, _home_from(a))
+    if not p.is_file():
+        raise Fail(f"页不存在: {a.page}")
+    findings = lint_sheet(parse_sheet(p.read_text(encoding="utf-8")))
+    print(json.dumps(findings, ensure_ascii=False) if a.json else render_findings(findings))
+    return 1 if any(f["level"] == "error" for f in findings) else 0
+
+
+def _orch_parsers(sub) -> None:
+    """orch 族 CLI（F242 起步只挂 lint）：编排计划助手——后续 plan/relate/
+    bind/note 等子命令在此追加（写面见设计 §5.8）。"""
+    fmt = argparse.RawDescriptionHelpFormatter
+    o = sub.add_parser(
+        "orch", help="编排计划助手（编排单解析/lint，纯离线起步）",
+        description="编排计划助手：以 wiki 编排单为数据面——解析＋lint（F242"
+                    " 纯离线）；plan/relate/bind/note 等按实施计划逐任务追加。",
+        epilog="退出码：0＝成功；1＝lint 有 error；2＝用法错/页不存在",
+        formatter_class=fmt)
+    os_ = o.add_subparsers(dest="orch_cmd", required=True, metavar="command")
+    lp = os_.add_parser(
+        "lint", help="编排单 lint（纯离线，零联网）",
+        description="编排单结构 lint：块缺失/表头列名/行宽（E1）、label 与 goal"
+                    " 配对（E2）、关系引用/成环/非法值（E3/E4/E13）、model/verify"
+                    "/repo 列（E6/E7/E9）、goal 固定尾（E8）、留痕位置（E11）、独立"
+                    "↔改动面重叠（E12）；W1/W5 仅提醒。只读本页文件。",
+        epilog="退出码：0＝无 error；1＝有 error；2＝页不存在/用法错",
+        formatter_class=fmt)
+    lp.add_argument("page", metavar="page", help="编排单页名（不带 orch/ 前缀与 .md；落位 wiki/orch/<page>.md）")
+    lp.add_argument("--json", action="store_true", help="机器可读 JSON 形态（findings 列表）")
+    lp.add_argument("--home", metavar="DIR", help="plaza 目录（缺省 $AGORA_HOME/指针/缺省 plaza）")
+    lp.set_defaults(fn=run_orch_lint)
+
+
 def _timeout_arg(v):
     """非负有限秒数；拒 nan/inf/负值（nan 会让 deadline 比较恒 False 变热轮询）。"""
     try:
@@ -484,6 +768,7 @@ def _parser():
     rv.set_defaults(fn=run_reverify)
     _cutover_parsers(sub)
     _ledger_parsers(sub)
+    _orch_parsers(sub)
     return ap
 
 
