@@ -894,6 +894,14 @@ class TestWhyAndReview(unittest.TestCase):
         self.assertNotIn("含排队", row["alpha"])
         self.assertIn("含排队", row["gamma"])
         self.assertIn("总历时 5h00m", r.stdout)
+        # R1 B册：/v3/board 响应非 dict（网关错形）→ 优雅降级退创建时刻，不炸复盘
+        call, disc = agora._call, agora.discover
+        agora._call = lambda *a, **k: None
+        agora.discover = lambda *a, **k: ("http://stub", "tok")  # 密闭：不依赖本机指针路径
+        try:
+            self.assertIsNone(agora._dispatch_start("ag-999999", {}))
+        finally:
+            agora._call, agora.discover = call, disc
 
     def test_review_note_conflict_rejected_exit2(self):  # Req: F249（可选10）：409 拒写退出 2
         stub = WikiStub(pages={"orch/p.md": page(("| alpha | RepoA | - | m | v.sh | ag-100001 |",), (), GOALS_OK[:1])})

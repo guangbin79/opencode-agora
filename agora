@@ -1360,7 +1360,8 @@ def _dispatch_start(tid, cache):
     代表执行历时）；取不到 → None。cache＝本次运行记忆。"""
     if tid not in cache:
         try:
-            evs = _call(*discover(), "/v3/board", {"task": tid}).get("events")
+            r = _call(*discover(), "/v3/board", {"task": tid})
+            evs = r.get("events") if isinstance(r, dict) else None  # 网关错形不炸复盘（R1 B册）
         except (Fail, Transient, KeyError, TypeError):
             evs = None
         cache[tid] = evs if isinstance(evs, list) else []
