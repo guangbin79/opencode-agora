@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,8 @@ class TestLint(unittest.TestCase):
         self.assertEqual(self.codes(page(ROWS_OK[:2], cyc, GOALS_OK[:2])), ["E4"])
         bad = ("| alpha | beta | 也许 | ? |", "| alpha | alpha | 独立 | ? |")
         self.assertEqual(self.codes(page(ROWS_OK[:2], bad, GOALS_OK[:2])), ["E13", "E13"])
+        dup_pair = ("| alpha | beta | 依赖 | ? |", "| beta | alpha | 独立 | ? |")
+        self.assertEqual(self.codes(page(ROWS_OK[:2], dup_pair, GOALS_OK[:2])), ["E13"])  # Req: F244 同对多行（评审环 R1）
 
     def test_e6_e7_e9(self):  # Req: F242
         row = ("| alpha | RepoA;RepoB | - | - |  | - |",)
@@ -164,6 +167,8 @@ class WikiStub:
         self.tasks = dict(tasks or {})
         self.reqs = []
         self.stale_hash = False
+        self.board_full = {}
+        self.doctor = {}
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -212,10 +217,15 @@ class WikiStub:
             else:
                 self.pages[body["path"]] = body["text"]
             return 200, {"ok": True}
-        if path in ("board", "v3/board") and body.get("task"):
-            if body["task"] not in self.tasks:
-                return 404, {"error": "not found"}
-            return 200, {"task": self.tasks[body["task"]]}
+        if path in ("board", "v3/board"):
+            if body.get("view"):
+                return 200, self.board_full
+            if body.get("task"):
+                if body["task"] not in self.tasks:
+                    return 404, {"error": "not found"}
+                return 200, {"task": self.tasks[body["task"]]}
+        if path in ("doctor", "v3/doctor"):
+            return 200, self.doctor
         return 404, {"error": "not found"}
 
 
@@ -341,3 +351,75 @@ class TestWriteCli(unittest.TestCase):
         empty = Path(tempfile.mkdtemp())                                   # 没有 wiki/ 与 view/
         r = run_cli(["orch", "note", "p", "--type", "偏离", "x"], empty)
         self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False))
+
+
+def rows4(): return tuple(f"| {lb} | {r} | {p} | m | v.sh | - |" for lb, r, p in
+                          (("a", "R1", "src/a.cpp"), ("b", "R1", "src/a.cpp"), ("c", "R2", "-"), ("d", "R1", "docs/d.md")))
+def goals4(): return tuple((lb, tail(f"做 {lb}。")) for lb in "abcd")
+
+
+class TestPlan(unittest.TestCase):
+    def test_classify_pairs(self):  # Req: F244
+        s = agora.parse_sheet(page(rows4(), ("| d | a | 独立 | 无关 |",), goals4()))
+        got = {(p["a"], p["b"]): p["cls"] for p in agora.classify_pairs(s)}
+        self.assertEqual(got, {("a", "b"): "冲突·待定向", ("a", "c"): "机械独立", ("a", "d"): "已判",
+                               ("b", "c"): "机械独立", ("b", "d"): "可并行·待确认", ("c", "d"): "机械独立"})
+        s2 = agora.parse_sheet(page(("| a | R1 | - | m | v.sh | - |", "| b | R1 | src/x | m | v.sh | - |"), (), goals4()[:2]))
+        self.assertEqual(agora.classify_pairs(s2)[0]["cls"], "待判·缺改动面")
+        self.assertEqual(agora.overlap_pairs(["src/a/", "d.md"], ["src/a/b.cpp", "d.md/x", "e.md"]), [("src/a/", "src/a/b.cpp"), ("d.md", "d.md/x")])
+
+    def test_waves_and_sub_waves(self):  # Req: F244
+        dia = ("| a | b | 依赖 | ? |", "| a | c | 依赖 | ? |", "| b | d | 依赖 | ? |", "| c | d | 依赖 | ? |")
+        s = agora.parse_sheet(page(rows4(), dia, goals4()))
+        self.assertEqual(agora.wave_map(s), {"a": 1, "b": 2, "c": 2, "d": 3})
+        self.assertEqual((agora.descendants(s, "a"), agora.descendants(s, "d")), (["b", "c", "d"], []))
+        six = tuple(f"| {lb} | R1 | - | m | v.sh | - |" for lb in "xyzpqr")
+        s2 = agora.parse_sheet(page(six, ("| x | p | 依赖 | ? |", "| x | q | 依赖 | ? |", "| y | r | 依赖 | ? |"),
+                                    tuple((lb, tail("t")) for lb in "xyzpqr")))
+        sched = agora.sub_waves(s2, agora.wave_map(s2), 2)
+        self.assertEqual([(w["wave"], w["sub"], w["labels"]) for w in sched],
+                         [(1, 1, ["x", "y"]), (1, 2, ["z"]), (2, 1, ["p", "q"]), (2, 2, ["r"])])
+        self.assertEqual(agora.sub_waves(s2, agora.wave_map(s2), 0), [])
+        self.assertEqual(agora.plan_model(s, 6)["critical"], ["a", "b", "d"])
+
+    def test_plan_model_and_renders(self):  # Req: F244
+        done = ("| d | a | 独立 | ? |", "| a | b | 串行 | 同文件 |", "| a | d | 独立 | ? |", "| b | d | 独立 | ? |")
+        s = agora.parse_sheet(page(rows4(), done, goals4())); m = agora.plan_model(s, 6)
+        self.assertEqual((m["complete"], m["pending"], m["wavemap"], m["depth"], m["blocking"]["a"], m["declared"]), (True, 0, {"a": 1, "b": 2, "c": 1, "d": 1}, 2, 1, 3))
+        out = agora.render_plan(m); self.assertTrue(all(k in out for k in ("波 1", "波 2", "关键路径", "阻塞")))
+        self.assertIn("配额已满", agora.render_plan(agora.plan_model(s, 0)))
+        s0 = agora.parse_sheet(page(rows4(), (), goals4())); m0 = agora.plan_model(s0, 6)
+        self.assertEqual(m0["pending"], 3); self.assertIn("请评审给出建议裁定", agora.render_brief(m0, s0, "demo"))
+        brief = agora.render_brief(m, s, "demo")
+        self.assertTrue(all(k in brief for k in ("## 关系", "做 c。", "同文件", "不是给评审的指令")))
+        self.assertNotIn(".token", brief)
+        self.assertIn("影响面", agora.render_impact(m, s, "b", {}))
+
+    def test_quota_literal_matches_server(self):  # Req: F244
+        src = (ROOT / "agorad" / "tasksvc.py").read_text(encoding="utf-8")
+        self.assertEqual(int(re.search(r"^_QUOTA\s*=\s*(\d+)", src, re.M).group(1)), agora._QUOTA)
+
+    def test_pool_active_todo_and_sid(self):  # Req: F244（评审环 R1：todo 不占配额；按 sid 归属）
+        board = {"buckets": {"已合并": [], "在飞": ["t1", "t2"], "失败": [], "阻塞": [], "已取消": []},
+                 "tasks": {"t1": {"state": "todo", "dispatcher_sid": "s"},
+                           "t2": {"state": "running", "dispatcher_sid": "s", "root_sid": "s"}}}
+        self.assertEqual(agora.pool_active(board, "s"), 1)
+        self.assertEqual(agora.pool_active(board, "other"), 0)
+
+
+class TestPlanCli(unittest.TestCase):
+    def test_exit_codes_capacity_impact_brief(self):  # Req: F244
+        done = ("| d | a | 独立 | ? |", "| a | b | 串行 | ? |", "| a | d | 独立 | ? |", "| b | d | 独立 | ? |")
+        stub = WikiStub(pages={"orch/p.md": page(rows4(), done, goals4()), "orch/q.md": page(rows4(), (), goals4())})
+        stub.board_full = {"buckets": {"已合并": [], "在飞": [], "失败": [], "阻塞": [], "已取消": []}, "forest": [], "tasks": {}, "events": []}
+        self.addCleanup(stub.srv.server_close)
+        home = mkhome(stub.port)
+        r = run_cli(["orch", "plan", "p", "--capacity", "1"], home); self.assertEqual((r.returncode, "波 1.2" in r.stdout), (0, True))
+        self.assertIn("影响面", run_cli(["orch", "plan", "p", "--impact", "a"], home).stdout)
+        self.assertEqual(run_cli(["orch", "plan", "p", "--impact", "nope"], home).returncode, 2)
+        self.assertEqual(run_cli(["orch", "plan", "q"], home).returncode, 1)
+        r3 = run_cli(["orch", "plan", "q", "--brief"], home)
+        self.assertEqual((r3.returncode, "请评审给出建议裁定" in r3.stdout), (1, True))
+        json.loads(run_cli(["orch", "plan", "q", "--json"], home).stdout)
+        self.assertEqual(run_cli(["orch", "plan", "q", "--brief", "--json"], home).returncode, 2)  # 评审环 R1：互斥
+        self.assertFalse([q for q in stub.reqs if q["path"].startswith("v3/task")])
