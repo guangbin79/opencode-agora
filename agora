@@ -569,7 +569,10 @@ def run_orch_lint(a) -> int:
 
 
 def _orch_page(name):
-    """orch 族写命令页名归一：缺 orch/ 前缀补上（CLI 页名不带前缀与 .md）。"""
+    """orch 族写命令页名归一：缺 orch/ 前缀补上（CLI 页名不带前缀与 .md）；
+    拒 .. 段（客户端封 orch/ 命名空间逃逸，服务端越根守卫之外的第一道）。"""
+    if any(seg == ".." for seg in name.split("/")):
+        raise Fail(f"页名不得含 ..: {name}")
     return name if name.startswith("orch/") else f"orch/{name}"
 
 
@@ -654,7 +657,8 @@ def upsert_relation(text, a, kind, b, reason):
         sep = next((i for i, l in enumerate(seg)
                     if l.strip() and set(l.strip()) <= set("|-:")), None)
         keep = [l for l in seg
-                if not (l.lstrip().startswith("|") and _pair_of(l) == pair)]
+                if _row_cells(l) == list(_REL_COLS)
+                or not (l.lstrip().startswith("|") and _pair_of(l) == pair)]
         if sep is None:  # 有节无表（坏形）：行挂在节尾，lint 兜底报 E1
             keep.append(row)
         else:
@@ -749,8 +753,13 @@ def run_orch_new(a):
         raise Fail("--from 仅支持 -（stdin 整页）")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", a.topic):
         raise Fail(f"topic 须为小写短名（[a-z0-9][a-z0-9-]{{0,39}}）: {a.topic}")
-    if not re.fullmatch(r"[0-9]{8}", a.date):
-        raise Fail(f"--date 须为 YYYYMMDD: {a.date}")
+    try:
+        time.strptime(a.date, "%Y%m%d")
+    except ValueError:
+        raise Fail(f"--date 须为合法日期 YYYYMMDD: {a.date}") from None
+    sid = os.environ.get("OPENCODE_SESSION_ID") or "未知"
+    if "\n" in sid or "\r" in sid:
+        raise Fail("会话 id 须单行")
     if "\n" in (a.title or "") or "\r" in (a.title or ""):
         raise Fail("title 须单行")
     page = f"orch/{a.topic}-{a.date}"
@@ -763,7 +772,6 @@ def run_orch_new(a):
             print(render_findings(findings))
             return 1
     else:
-        sid = os.environ.get("OPENCODE_SESSION_ID") or "未知"
         text = skeleton_page(a.title or a.topic, sid,
                              f"{a.date[:4]}-{a.date[4:6]}-{a.date[6:]}")
     wiki_write_page(page, text, "overwrite", _EMPTY_SHA)
@@ -775,6 +783,8 @@ def run_orch_relate(a):
     """agora orch relate：单条（<a> <关系> <b> [理由]）或 --from - 批量（每行
     a | 关系 | b | 理由）。读 hash → upsert → CAS overwrite → 写后自动 lint。"""
     page = _orch_page(a.page)
+    if a.from_ not in (None, "-"):
+        raise Fail("--from 仅支持 -（stdin 关系行）")
     if a.from_ == "-":
         rows = []
         for ln in sys.stdin.read().splitlines():
@@ -794,6 +804,12 @@ def run_orch_relate(a):
         if any("\n" in f or "\r" in f for f in (x, y, why)):
             raise Fail("关系字段须单行")
     text, h = wiki_read_page(page)
+    labels = {t["label"] for t in parse_sheet(text)["tasks"]}
+    for x, kind, y, _ in rows:
+        if x == y:
+            raise Fail(f"关系行自环: {x}")
+        if x not in labels or y not in labels:
+            raise Fail(f"关系行引用页内不存在的 label: {x} → {y}")
     for x, kind, y, why in rows:
         text = upsert_relation(text, x, kind, y, why)
     wiki_write_page(page, text, "overwrite", h)

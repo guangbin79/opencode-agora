@@ -240,6 +240,10 @@ class TestPageEdits(unittest.TestCase):
         self.assertEqual(agora.parse_sheet(out2)["relations"], [{"a": "alpha", "b": "beta", "kind": "依赖", "reason": "b 用 a 的接口"}])
         out3 = agora.upsert_relation(out2, "alpha", "依赖", "beta", "路径 src/a|b")
         self.assertEqual(agora.parse_sheet(out3)["relations"][0]["reason"], "路径 src/a|b")  # R2 C-S2：字面管道转义往返
+        ab = page(("| a | R | - | m | v.sh | - |", "| b | R | - | m | v.sh | - |"),
+                  (), (("a", tail("x")), ("b", tail("y"))))
+        out4 = agora.upsert_relation(ab, "a", "依赖", "b", "?")
+        self.assertEqual(len(agora.parse_sheet(out4)["relations"]), 1)  # R3 ocr：a/b 对勿删表头行
 
     def test_set_tid(self):  # Req: F243
         out = agora.set_tid(page(ROWS_OK, RELS_OK, GOALS_OK), "alpha", "ag-111111")
@@ -270,10 +274,12 @@ class TestWriteCli(unittest.TestCase):
     def writes(self):
         return [q for q in self.stub.reqs if q["path"] == "v3/wiki_write"]
 
-    def test_new_rejects_bad_topic_date_title(self):  # Req: F243（R2 C-S1/S3：页名面校验）
+    def test_new_rejects_bad_topic_date_title(self):  # Req: F243（R2 C-S1/S3：页名面校验；R3 ocr：日历/会话 id）
         self.assertEqual(run_cli(["orch", "new", "../x", "--date", "20261204"], self.home).returncode, 2)
         self.assertEqual(run_cli(["orch", "new", "ok", "--date", "2026-12-04"], self.home).returncode, 2)
+        self.assertEqual(run_cli(["orch", "new", "ok", "--date", "20269999"], self.home).returncode, 2)
         self.assertEqual(run_cli(["orch", "new", "ok", "--date", "20261204", "--title", "a\n## 留痕"], self.home).returncode, 2)
+        self.assertEqual(run_cli(["orch", "new", "ok", "--date", "20261204"], self.home, sid="ses\nx").returncode, 2)
         self.assertFalse(self.writes())
 
     def test_new_skeleton_and_refuse_existing(self):  # Req: F243
@@ -298,6 +304,9 @@ class TestWriteCli(unittest.TestCase):
         self.assertEqual(run_cli(["orch", "relate", "p", "alpha", "也许", "beta"], self.home).returncode, 2)
         n = len(self.writes())
         self.assertEqual(run_cli(["orch", "relate", "p", "alpha", "依赖", "beta", "两\n行"], self.home).returncode, 2)  # R2 C-W2：换行拒写
+        self.assertEqual(run_cli(["orch", "relate", "p", "alpha", "依赖", "nope", "?"], self.home).returncode, 2)      # R3 ocr：E3 先验
+        self.assertEqual(run_cli(["orch", "relate", "p", "alpha", "依赖", "alpha", "?"], self.home).returncode, 2)     # R3 ocr：自环先验
+        self.assertEqual(run_cli(["orch", "relate", "p", "alpha", "依赖", "beta", "?", "--from", "file"], self.home).returncode, 2)  # R3 ocr：伪造 --from
         self.assertEqual(len(self.writes()), n)
 
     def test_bind_precheck_cas_and_exit3(self):  # Req: F243
@@ -326,7 +335,7 @@ class TestWriteCli(unittest.TestCase):
     def test_orch_family_never_writes_ledger_and_missing_dirs(self):  # Req: F243
         self.stub.pages["orch/p.md"] = page(ROWS_OK[:1], (), GOALS_OK[:1])
         for args in (["new", "x", "--date", "20261204"], ["relate", "p", "alpha", "独立", "alpha", "自环"], ["bind", "p", "alpha=ag-111111"],
-                     ["note", "p", "--type", "偏离", "x"]):
+                     ["note", "p", "--type", "偏离", "x"], ["note", "../x", "--type", "偏离", "x"]):
             run_cli(["orch", *args], self.home)
         self.assertFalse([q for q in self.stub.reqs if q["path"].startswith("v3/task")])
         empty = Path(tempfile.mkdtemp())                                   # 没有 wiki/ 与 view/
