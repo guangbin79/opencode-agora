@@ -370,7 +370,8 @@ class TestWriteCli(unittest.TestCase):
     def test_orch_family_never_writes_ledger_and_missing_dirs(self):  # Req: F243
         self.stub.pages["orch/p.md"] = page(ROWS_OK[:1], (), GOALS_OK[:1])
         for args in (["new", "x", "--date", "20261204"], ["relate", "p", "alpha", "独立", "alpha", "自环"], ["bind", "p", "alpha=ag-111111"],
-                     ["note", "p", "--type", "偏离", "x"], ["note", "../x", "--type", "偏离", "x"]):
+                     ["note", "p", "--type", "偏离", "x"], ["note", "../x", "--type", "偏离", "x"],
+                     ["plan", "p"], ["review", "p", "--note"]):  # Req: F247 plan/review（含 --note）也不写账本
             run_cli(["orch", *args], self.home)
         self.assertFalse([q for q in self.stub.reqs if q["path"].startswith("v3/task")])
         empty = Path(tempfile.mkdtemp())                                   # 没有 wiki/ 与 view/
@@ -525,6 +526,23 @@ class TestApplyCli(unittest.TestCase):
         self.stub.idempotent = {"orch:p:b": "ag-200000"}; self.stub.tasks["ag-200000"] = {"state": "todo", "project_dir": "/x/R1", "after": []}
         r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
         self.assertEqual((r.returncode, read_sheet(self.stub, "p")["tasks"][1]["tid"], "after" in r.stderr), (3, "ag-200000", True))  # 回读不符
+    def test_idempotent_hit_and_after_404(self):  # Req: F247（补遗8：幂等命中且 after 一致退出 0；task_after 404 → Fail）
+        with self.assertRaises(agora.Fail):
+            agora.task_after("ag-999999")  # stub 无此 tid → 404
+        self.stub.idempotent = {"orch:p:a": "ag-300000"}
+        self.stub.tasks["ag-300000"] = {"state": "todo", "project_dir": "/x/R1", "after": []}
+        r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
+        self.assertEqual((r.returncode, [t["tid"] for t in read_sheet(self.stub, "p")["tasks"]]), (0, ["ag-300000", "ag-100001"]))
+    def test_apply_follows_topo_not_row_order(self):  # Req: F247（补遗7：表序≠拓扑序仍按依赖顺序建单、after 正确）
+        rows = ("| b | R1 | - | m | v.sh | - |", "| a | R1 | - | m | v.sh | - |")  # b 在表前，但 a 依赖 b
+        stub = WikiStub(pages={"orch/p.md": page(rows, ("| a | b | 依赖 | ? |",), goals4()[:2])})
+        home = mkhome(stub.port)
+        self.addCleanup(stub.srv.server_close)
+        r = run_cli(["apply", "p", "--apply"], home, sid="s")
+        afters = [q["body"]["execution"].get("after") for q in stub.reqs if q["path"] == "v3/task_create"]
+        self.assertEqual((r.returncode, afters), (0, [None, "ag-100001"]))  # 单上 a|b 依赖＝b 等 a：先建 a，b 拿 a 的 tid
+        tids = {t["label"]: t["tid"] for t in read_sheet(stub, "p")["tasks"]}
+        self.assertEqual(tids, {"a": "ag-100001", "b": "ag-100002"})  # 换成表序建单此断言即红
 
 
 W, D, G = "ses_w", "ses_d", "agorad"
@@ -664,6 +682,21 @@ class TestBriefing(unittest.TestCase):
         self.assertEqual(len(msgs), 1)                  # ts=nan 的坏件整件跳过
         self.assertEqual((msgs[0]["kind"], msgs[0]["ts"], msgs[0]["body"]), ("note", 10.0, "kind: milestone"))  # 正文未覆写 kind，控制序列已剥
 
+    def test_view_missing_falls_back_to_board_detail(self):  # Req: F247（补遗9：view 缺件回退 /v3/board 明细并取到补字段）
+        stub = WikiStub()
+        stub.tasks = {"ag-100001": {"state": "running", "title": "t", "worker_sid": "ses_w", "dispatcher_sid": "ses_d",
+                                    "created": 0, "last_seen": 0, "fail_streak": 2}}
+        stub.board_full = {"buckets": {"已合并": [], "在飞": ["ag-100001"], "失败": [], "阻塞": [], "已取消": []},
+                           "forest": ["ag-100001"],
+                           "tasks": {"ag-100001": {"state": "running", "title": "t", "worker_sid": "ses_w",
+                                                   "dispatcher_sid": "ses_d", "created": 0, "last_seen": 0}},
+                           "events": []}
+        stub.doctor = {"stale_candidates": [], "models": [], "view_lag": "0s"}
+        home = mkhome(stub.port)
+        self.addCleanup(stub.srv.server_close)
+        r = run_cli(["briefing"], home)  # home 下无 view/：fail_streak 只能来自明细回退
+        self.assertEqual((r.returncode, "失败2" in r.stdout, "Traceback" in r.stderr), (0, True, False))
+
     def test_model_shape_tolerance(self):  # Req: F246（R1：服务端形态偏移不崩简报、ghost 后继降级、view 坏形状）
         board = {"buckets": None, "forest": [], "tasks": None,
                  "events": [{"kind": "gate", "ts": None}, {"ts": 1.0, "kind": "escalate", "task": "t"}],
@@ -700,3 +733,72 @@ class TestBriefing(unittest.TestCase):
                 os.environ.pop("AGORA_HOME", None)
             else:
                 os.environ["AGORA_HOME"] = old
+
+
+class TestWhyAndReview(unittest.TestCase):
+    def test_gate_evidence(self):  # Req: F247
+        msgs = [msg("note", "ag-000001", "gate", W, 10, "rejected:body-x"),
+                msg("result", "ag-000001", "gate", D, 11, "任务 ag-000001 交付失败（local_target_dirty）"),
+                msg("result", "ag-000001", "gate", D, 12, "任务 ag-000001 merged"),
+                msg("question", "ag-000001", W, D, 13, "怎么做？"),
+                msg("process", "ag-000001", "gate", W, 14, "verify 失败——修复后重报"),
+                msg("escalate", "ag-000001", "agorad", D, 15, "x"),
+                msg("note", "ag-000009", "gate", W, 16, "rejected:y")]
+        self.assertEqual([m["ts"] for m in agora.gate_evidence(msgs, "ag-000001")], [15.0, 14.0, 11.0, 10.0])
+        noisy = msgs + [msg("process", "ag-000001", "gate", W, 20 + i, "z") for i in range(10)]
+        self.assertEqual(len(agora.gate_evidence(noisy, "ag-000001")), 5)
+        self.assertEqual(agora.fmt_duration(3600), "1h00m")
+        self.assertEqual(agora.fmt_duration(10000), "2h46m")
+        self.assertEqual(agora.fmt_duration(59), "0m")
+
+    def test_review_model(self):  # Req: F247
+        rows = ("| alpha | RepoA | src/a.cpp | m/flash | scripts/va.sh | ag-100001 |",
+                "| beta | RepoA | docs/b.md | m/flash | pending | ag-100002 |",
+                "| gamma | RepoB | - | m/pro | scripts/vg.sh | ag-100003 |")
+        s = agora.parse_sheet(page(rows, RELS_OK, GOALS_OK))
+        vt = {"ag-100001": {"state": "merged", "created_ms": 0, "delivery": {"delivered_at_ms": 3600000}, "fail_streak": 0, "gate": {"review_fail_streak": 0}, "rebased_from": None},
+              "ag-100002": {"state": "cancelled", "created_ms": 0, "delivery": None, "updated_ms": 7200000, "fail_streak": 2, "gate": {"review_fail_streak": 1}, "rebased_from": "x"},
+              "ag-100003": {"state": "running", "created_ms": 0, "delivery": None, "updated_ms": 0, "fail_streak": 0, "gate": {"review_fail_streak": 0}, "rebased_from": None}}
+        m = agora.review_model(s, vt, 10000)
+        self.assertEqual([(r["label"], r["result"], r["duration"]) for r in m["rows"]],
+                         [("alpha", "merged", "1h00m"), ("beta", "cancelled", "2h00m"), ("gamma", "进行中", "2h46m")])
+        self.assertEqual((m["summary"]["counts"], m["summary"]["total_duration"], m["summary"]["elapsed"], m["summary"]["rebased"]),
+                         ({"merged": 1, "closed": 0, "cancelled": 1, "blocked": 0, "在飞": 1}, None, "2h46m", 1))
+        self.assertEqual(m["pairs"], [("alpha", "beta")])
+        self.assertTrue(all(k in agora.render_review(m) for k in ("计划波", "被门 rebase", "判为独立")))
+
+    def test_cli_why_review(self):  # Req: F247
+        stub = WikiStub(pages={"orch/p.md": page(("| alpha | RepoA | - | m | v.sh | ag-100001 |",), (), GOALS_OK[:1])})
+        home = mkhome(stub.port)
+        self.addCleanup(stub.srv.server_close)
+        (home / "view" / "tasks").mkdir(parents=True)
+        (home / "view" / "messages").mkdir(parents=True)
+        (home / "view" / "messages" / "1.md").write_text("id: 1\nfrom: gate\nkind: note\ntask: ag-100001\nto: ses_w\nts: 10\n\nrejected:body-x\n", encoding="utf-8")
+        stub.tasks = {"ag-100001": {"state": "closed", "last_seen": 5, "worker_sid": "ses_w"}}
+        r = run_cli(["status", "ag-100001", "--why"], home)
+        self.assertEqual((r.returncode, "rejected:body-x" in r.stdout), (0, True))
+        self.assertEqual(json.loads(run_cli(["status", "ag-100001", "--why", "--json"], home).stdout)["evidence"][0]["ts"], 10.0)
+        r = run_cli(["orch", "review", "p", "--note"], home)
+        # 计划快照此行原文带语法错且断言不可满足（parse 的 notes 已剥 "- " 前缀）：
+        # 等义收口＝末条留痕即追加的复盘行
+        self.assertEqual((r.returncode, "复盘 |" in read_sheet(stub, "p")["notes"][-1], "复盘" in r.stdout), (0, True, True))
+        stub.pages["orch/q.md"] = page(ROWS_OK[:1], (), GOALS_OK[:1])  # 没有已绑定任务
+        self.assertEqual(run_cli(["orch", "review", "q"], home).returncode, 1)
+        self.assertEqual(run_cli(["orch", "review", "nope"], home).returncode, 2)
+
+
+class TestTask6Addendum(unittest.TestCase):
+    def test_block_section_headings_collected(self):  # Req: F247（补遗2：机读块内 ## 标题也进 sections）
+        s = agora.parse_sheet(page(ROWS_OK[:1], (), GOALS_OK[:1]).replace(
+            "<!-- orch:begin -->", "<!-- orch:begin -->\n## 块内说明"))
+        self.assertEqual(s["sections"][:2], ["块内说明", "goals"])
+        self.assertEqual(s["tasks"][0]["label"], "alpha")  # 块内表格解析不受影响
+
+    def test_sub_wave_two_level_priority(self):  # Req: F247（补遗5：传递后继数先于直接后继数）
+        dia = ("| p | x | 依赖 | ? |", "| x | y | 依赖 | ? |", "| y | z | 依赖 | ? |",   # p 传递后继 3、直接 1
+               "| q | m | 依赖 | ? |", "| q | n | 依赖 | ? |")                            # q 传递后继 2、直接 2
+        s = agora.parse_sheet(page(tuple(f"| {lb} | R | - | m | v.sh | - |" for lb in "pqxmnzy"),
+                                   dia, tuple((lb, tail("t")) for lb in "pqxmnzy")))
+        w = agora.wave_map(s)
+        self.assertEqual((w["p"], w["q"]), (1, 1))
+        self.assertEqual(agora.sub_waves(s, w, 6)[0]["labels"][:2], ["p", "q"])  # 只按直接后继会排 q 先

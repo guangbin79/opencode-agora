@@ -285,6 +285,25 @@ def status_view(tid, task, stale_ids, now):
     return {"task": tid, "state": state, "last_seen_ago": ago, "class": cls}
 
 
+def fmt_duration(seconds):
+    """秒 → 人读历时（F247）：整分截断，满 1h 显示「h+两位分」；59s → 0m。"""
+    m = max(0, int(seconds)) // 60
+    return f"{m // 60}h{m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def gate_evidence(msgs, tid, limit=5):
+    """门拒/升级证据（F247，status --why 数据面）：verify_reject/escalate；
+    gate 的 note/process；gate 的 result 且正文含「交付失败」/「blocked」。
+    按 ts 倒序取前 limit 条（worker 的提问与普通备注不入）。"""
+    hit = [m for m in msgs if m["task"] == tid and (
+        m["kind"] in ("verify_reject", "escalate")
+        or (m["from"] == "gate" and m["kind"] in ("note", "process"))
+        or (m["from"] == "gate" and m["kind"] == "result"
+            and ("交付失败" in m["body"] or "blocked" in m["body"])))]
+    hit.sort(key=lambda m: -m["ts"])
+    return hit[:limit]
+
+
 def run_status(a):
     base, token = discover()
     if not token:
@@ -301,12 +320,22 @@ def run_status(a):
     v = status_view(a.task_id, task,
                     {tid for tid, _ in doc.get("stale_candidates", [])},
                     now)  # 旧 daemon 无该键→空集降级，不裸 KeyError
+    ev = gate_evidence(load_messages(), a.task_id) if a.why else None  # F247：view/messages 缺席→空表
     if a.json:
+        if a.why:
+            v["evidence"] = ev
         print(json.dumps(v, ensure_ascii=False))
     else:
         ago = "-" if v["last_seen_ago"] is None else f"{v['last_seen_ago']}s"
         print(f"{v['task']} state={v['state']} last_seen={ago} "
               f"class={v['class'] or '-'}")
+        if a.why:  # 判读行之后附「最近证据」（各截 160 字、标距今）
+            if ev:
+                print(f"最近证据（{len(ev)} 条）")
+                for x in ev:
+                    print(f"  [{_fmt_age(now - x['ts'])}] {x['kind']}·{x['from']} {x['body'][:160]}")
+            else:
+                print("最近证据：无")
     return 0
 
 
@@ -420,13 +449,11 @@ def parse_sheet(text: str) -> dict:
                 t[k] = "" if t[k] == "-" else t[k]
     cur, bodies = None, {}
     for i, l in enumerate(lines):
-        if blocked[i]:
-            continue
-        if l.startswith("## "):
+        if l.startswith("## "):  # 节标题全页收集（块内标题也算，F247 补遗2）
             cur = l[3:].strip()
             sheet["sections"].append(cur)
             bodies[cur] = []
-        elif cur is not None:
+        elif not blocked[i] and cur is not None:
             bodies[cur].append(l)
     if "关系" in bodies:
         sheet["relations"] = [{"a": c[0], "b": c[1], "kind": c[2], "reason": c[3]}
@@ -1037,7 +1064,9 @@ def render_plan(m, models=None):
             out.append(f"  {cls}　{p['a']} ↔ {p['b']}　{p['detail']}")
     out += [f"## 波次　容量 {m['capacity']}/{_QUOTA}", _render_waves(m), "## 提醒"]
     if m["critical"]:
-        out.append(f"  · 关键路径 {len(m['critical'])} 波：{' → '.join(m['critical'])}")
+        end = m["critical"][-1]
+        out.append(f"  · 关键路径 {len(m['critical'])} 波：{' → '.join(m['critical'])}"
+                   f"（排期 {len(m['sched'])} 个子波，终点 {end} 落在波 {m['wavemap'].get(end, '?')}）")
     if m["blocking"]:
         lb = min(m["blocking"], key=lambda k: (-m["blocking"][k], k))
         tail = "，且在关键路径上：最先派" if lb in m["critical"] else ""
@@ -1217,6 +1246,117 @@ def run_orch_plan(a):
             models = None
         print(render_plan(m, models))
     return 0 if m["complete"] else 1
+
+
+# --- orch review（F247）：收尾复盘（只读联网；--note 把汇总一行追加留痕，设计 §5.13） ---
+
+def review_model(sheet, vt, now):
+    """复盘模型（F247，渲染与 --json 共用）：单上已绑定任务逐行（计划波/结果/
+    历时/失败计数/被门 rebase）＋汇总＋同波被判「独立」的任务对（字典序）。
+    历时＝终态时刻（delivery.delivered_at_ms 优先，否则 updated_ms）−创建时刻；
+    未终态算到 now 标「进行中」，此时无总历时；vt 缺行该行结果写 ?（在飞计）。"""
+    try:
+        waves = wave_map(sheet)
+    except ValueError:  # 成环（lint E4 已拦）：复盘降级不给波号
+        waves = {}
+    rows, secs, done = [], [], True
+    for t in sheet["tasks"]:
+        if not t["tid"]:
+            continue
+        v = vt.get(t["tid"])
+        state = (v or {}).get("state") or ""
+        result = state if state in TERMINAL else ("?" if v is None else "进行中")
+        created = _num((v or {}).get("created_ms")) / 1000
+        delivery = (v or {}).get("delivery") or {}
+        if v is None:
+            dur, done = "?", False
+        else:
+            if delivery.get("delivered_at_ms"):
+                end = delivery["delivered_at_ms"] / 1000
+            elif state in TERMINAL:
+                end = _num(v.get("updated_ms")) / 1000
+            else:
+                end = now  # now 已是秒；*_ms 才需 /1000
+            lap = max(0.0, end - created)
+            dur, secs = fmt_duration(lap), secs + [lap]
+            if result not in TERMINAL:
+                done = False
+        rows.append({"label": t["label"], "wave": waves.get(t["label"], 0), "result": result,
+                     "duration": dur, "fails": (v or {}).get("fail_streak"),
+                     "gate_fails": ((v or {}).get("gate") or {}).get("review_fail_streak"),
+                     "rebased": bool((v or {}).get("rebased_from"))})
+    counts = {"merged": 0, "closed": 0, "cancelled": 0, "blocked": 0, "在飞": 0}
+    for r in rows:
+        counts[r["result"] if r["result"] in counts else "在飞"] += 1
+    labels = {r["label"] for r in rows}
+    pairs = sorted({tuple(sorted((r["a"], r["b"]))) for r in sheet["relations"]
+                    if r["kind"] == "独立" and r["a"] in labels and r["b"] in labels
+                    and waves.get(r["a"]) == waves.get(r["b"])})
+    return {"rows": rows, "pairs": pairs,
+            "summary": {"tasks": len(rows), "counts": counts, "depth": max(waves.values(), default=0),
+                        "total_duration": int(sum(secs)) if done and secs else None,
+                        "elapsed": fmt_duration(max(secs, default=0)),
+                        "rebased": sum(1 for r in rows if r["rebased"])}}
+
+
+def _review_total(s):
+    """总历时文案：全部终态＝合计；否则进行中，已历时最长一行。"""
+    return (fmt_duration(s["total_duration"]) if s["total_duration"] is not None
+            else f"进行中，已历时 {s['elapsed']}")
+
+
+def _review_summary(m):
+    """汇总正文（渲染加「复盘 | 」前缀；--note 经 note_line("复盘", …) 留痕）。"""
+    c = m["summary"]["counts"]
+    return (f"任务 {m['summary']['tasks']} · 完成 {c['merged'] + c['closed']} · "
+            f"取消 {c['cancelled']} · 阻塞 {c['blocked']} · 在飞 {c['在飞']} · "
+            f"总历时 {_review_total(m['summary'])} · 被门 rebase {m['summary']['rebased']}")
+
+
+def render_review(m):
+    """复盘模型 → 人读：逐行表＋汇总行＋同波独立对（只列事实，不下结论）。"""
+    out = ["| 任务 | 计划波 | 结果 | 历时 | 失败 | 门审失败 | 被门 rebase |",
+           "|---|---|---|---|---|---|---|"]
+    for r in m["rows"]:
+        out.append("| " + " | ".join(str(x) for x in (
+            r["label"], r["wave"], r["result"], r["duration"],
+            "?" if r["fails"] is None else r["fails"],
+            "?" if r["gate_fails"] is None else r["gate_fails"],
+            "是" if r["rebased"] else "-")) + " |")
+    out.append("复盘 | " + _review_summary(m))
+    if m["pairs"]:
+        out.append("判为独立（同波）：" + "、".join(f"{a} ↔ {b}" for a, b in m["pairs"]))
+    return "\n".join(out)
+
+
+def run_orch_review(a):
+    """agora orch review <page> [--note] [--json]：收尾复盘（F247，只读联网）。
+    先 lint（有 error → findings 退出 1）；单上没有已绑定任务 → 「无可复盘」
+    退出 1；--note 把汇总一行经 note 例程（with_note＋append CAS）追加留痕，
+    E11/CAS 拒写退出 2。复盘随时可跑，不要求全部终态。"""
+    page = _orch_page(a.page)
+    text, h = wiki_read_page(page)
+    sheet = parse_sheet(text)
+    findings = lint_sheet(sheet)
+    if any(f["level"] == "error" for f in findings):
+        print(json.dumps(findings, ensure_ascii=False) if a.json else render_findings(findings))
+        return 1
+    vt, cache = {}, {}
+    for t in sheet["tasks"]:
+        if t["tid"]:
+            vt[t["tid"]] = _view_row(t["tid"], cache)  # view 件缺→回退一次权威明细，再缺→None（行写 ?）
+    if not vt:
+        print("无可复盘")
+        return 1
+    m = review_model(sheet, vt, time.time())
+    print(json.dumps(m, ensure_ascii=False) if a.json else render_review(m))
+    if a.note:
+        try:
+            append = with_note(text, note_line("复盘", _review_summary(m), time.time()))
+        except ValueError as e:
+            raise Fail(str(e)) from None
+        wiki_write_page(page, append, "append", h)
+    return 0
 
 
 # --- apply（F245）：照单落账（顶层子命令——orch 族不碰账本的硬不变量，设计 §5.11） ---
@@ -1804,13 +1944,14 @@ def _orch_parsers(sub) -> None:
     bind/note 等子命令在此追加（写面见设计 §5.8）。"""
     fmt = argparse.RawDescriptionHelpFormatter
     o = sub.add_parser(
-        "orch", help="编排计划助手（编排单解析/lint/写入/plan）",
+        "orch", help="编排计划助手（编排单解析/lint/写入/plan/复盘）",
         description="编排计划助手：以 wiki 编排单为数据面——解析＋lint（F242"
                     " 纯离线）；new/relate/bind/note 写面（F243，CAS 写入、先验"
                     "后写、写后自动 lint）；plan 只读推演（F244：关系归类、波次"
-                    "/子波、评审材料、影响面）。",
-        epilog="退出码：0＝成功；1＝lint 有 error／plan 关系不完备；2＝用法错"
-               "/CAS 或前置拒绝（未写入）；3＝已写入但 lint 有 error",
+                    "/子波、评审材料、影响面）；review 收尾复盘（F247）。",
+        epilog="退出码：0＝成功；1＝lint 有 error／plan 关系不完备／review 无可"
+               "复盘（均未写入）；2＝用法错/CAS 或前置拒绝（未写入）；3＝已写入"
+               "但 lint 有 error",
         formatter_class=fmt)
     os_ = o.add_subparsers(dest="orch_cmd", required=True, metavar="command")
     lp = os_.add_parser(
@@ -1877,7 +2018,7 @@ def _orch_parsers(sub) -> None:
                     "（已判/机械独立/冲突·待定向/可并行·待确认/待判·缺改动面）、"
                     "波次与子波、关键路径与阻塞；--brief 出第二意见评审材料，"
                     "--impact 列某任务的传递后继影响面，--capacity N 推演容量"
-                    "（缺省 max(0, 6−本池活动任务数)，配额字面量见 tasksvc.py）。",
+                    f"（缺省 max(0, {_QUOTA}−本池活动任务数)，配额字面量见 tasksvc.py）。",
         epilog="退出码：0＝关系完备（或 --impact 成功）；1＝lint 有 error 或"
                "关系有待处理对；2＝页不存在/label 不在页内/服务不可达/用法错",
         formatter_class=fmt)
@@ -1887,6 +2028,20 @@ def _orch_parsers(sub) -> None:
     pl.add_argument("--capacity", type=int, metavar="N", help="容量推演（缺省按本池活动任务数折算）")
     pl.add_argument("--impact", metavar="LABEL", help="只列该任务在依赖∪串行图上的传递后继影响面")
     pl.set_defaults(fn=run_orch_plan)
+    rv = os_.add_parser(
+        "review", help="收尾复盘（只读）：已绑定任务逐行＋汇总；--note 追加留痕",
+        description="收尾复盘（F247，只读联网）：单上已绑定任务每个一行（计划波/"
+                    "结果/历时/失败计数/被门 rebase）＋汇总（完成/取消/阻塞/在飞/"
+                    "总历时/被门 rebase 数）＋同波被判「独立」的任务对；未终态标"
+                    "「进行中」，复盘随时可跑。--note 把汇总一行追加留痕（note 例程"
+                    "，append＋CAS）。",
+        epilog="退出码：0＝成功；1＝lint 有 error 或无可复盘（未写入）；2＝页不"
+               "存在/--note 被拒（E11/CAS）",
+        formatter_class=fmt)
+    rv.add_argument("page", metavar="page", help="编排单页名（不带 orch/ 前缀与 .md）")
+    rv.add_argument("--note", action="store_true", help="把汇总一行追加进留痕")
+    rv.add_argument("--json", action="store_true", help="机器可读 JSON 形态（复盘模型）")
+    rv.set_defaults(fn=run_orch_review)
 
 
 def _timeout_arg(v):
@@ -2034,12 +2189,14 @@ def _parser():
         "status", help="任务三态判读单查（F28 防误杀：cancel 前先看一眼）",
         description="单查任务三态判读：state＋last_seen 距今秒＋分类——"
                     "fresh(心跳近)/busy_round(在飞＋心跳冷＋非僵态候选)/"
-                    "stale_candidate(在 doctor 僵态候选单)；数据取 /board＋/doctor。",
+                    "stale_candidate(在 doctor 僵态候选单)；数据取 /board＋/doctor。"
+                    "--why 判读行后附最近门拒/升级证据（重派前看为什么没过）。",
         epilog="退出码：0＝取数成功（判读读输出，不作退出码）\n"
                "2＝异常（用法错/任务未知/不可达/认牌失败）",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     s.add_argument("task_id", metavar="task-id", help="任务 id（ag-xxxxxx 或历史 task-/gt-xxxxxx）")
     s.add_argument("--json", action="store_true", help="机器可读 JSON 形态")
+    s.add_argument("--why", action="store_true", help="附最近门拒/升级证据（最多 5 条倒序，各截 160 字标距今；--json 加 evidence 键）")
     s.set_defaults(fn=run_status)
     c = sub.add_parser(
         "cancel", help="中止任务（级联下级；busy 须 --force 确认强杀，F104）",
