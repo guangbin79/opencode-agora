@@ -32,6 +32,7 @@
 - **危险工具审批闸（协议式写闸姊妹腿）**（F225，2026-11-29，ag-57bef7）：危险类工具调用（git push 全形态/rm/git clean/git reset --hard/git branch -D＋名册 .agora/dangerous-tools 子串增补）必须携经服务核验的批准引用——approved∧spec hash 匹配才放行（/approval_check 无鉴权信息面＝cred_for_sid 同判例；引用通道 input._approval（MCP）或 AGORA_APPROVAL= 前缀（bash））。三不变量：①spec 绑定单源在服务侧（worker 登记原文 {tool,input} 照录——LLM 不自算 hash；_norm_spec 剥 _-键/引用前缀后字面精确比对，无空白折叠——引号内空白差异即不匹配）；②无本地缓存（每调用现查服务——状态翻转即时生效）；③身份未知 fail-closed（not_worker＝主会话＝批准方放行）。已知接受面：approved 引用＝同 spec 永久能力令牌（无消费/时效）；嵌套解释器（sh -c 内嵌）与名册外非命令面不辖；同 approval_key 幂等返原行——终态后重登须换 key（拒因已载）。评审环教训：跨语言契约两侧各自 stub 自证＝双绿假象（信封漂移 blocker 三册齐报）——跨语言面须两侧测试形状互证或真服务端到端锁
 - **MCP 壳冷启动自愈**（F230，2026-11-30，ag-f2146f）：v3 tools 面首败（连接拒/未发现＝OSError 非 HTTPError）自 lift 恰一次（detached spawn＋agorad flock 单实例保与插件并发无害；AGORAD_URL 显式面不越权代拉；OC 发现归 agorad 自解析壳零复制）＋3 次退避重试（0.5/1/2s、首试零退避、每试重读 service.json——lift 换口自愈），重试期间不抛错不退出（stdio 挂起等就绪＝正常冷启动语义），耗尽才 -32000 如实报因；HTTPError/ValueError＝服务已应答不重试；失败不 memo（后续调用重跑周期＝daemon 迟起自愈路径，代价＝宕机态每调用 +3.5s——恢复性优先于失败态延迟，与 lift.ts ensureOnce 失败 memo 的取舍相反属有意）
 - **zombie 残值保底**（F239，2026-12-02，ag-1fdd9d）：僵死升级前探 env 未交付 commit（salvage_probe fail-open）→rescue_ref 锚主仓＋salvage_anchor 审计＋escalate note 残值行；与 F235 共用 refs/agora/rescue/<tid> 后写覆盖；锚分名空间见 F240；详见 modules/session-lifecycle.md §5
+- **编排计划助手三面分治**（F242–F250，2026-12-05，ag-9f9642）：orch 族只碰编排单零写账本、apply 顶层唯一建单入口（client_key＝orch:<page>:<label> 幂等＋拓扑序建单＋after 回读核对——after 建后不可补且不在幂等九字段之列）、briefing 只读；关系三值以失败语义分界（依赖下发 after 级联／串行不下发无级联／独立并行）；输出预算 60 行 6000 字节；详见 modules/dispatcher-orch-cli.md
 
 ## 关键模式
 
@@ -78,3 +79,4 @@
 | multi-harness | 多 harness worker（opencode/dsh/pi）全弧知识：三段式落地法、共享核心契约、双桥先例、容器配方、坑位八条（Req: F195） | ./docs/agents/knowledge/modules/multi-harness.md | ./docs/agents/knowledge/modules/ |
 | session-lifecycle | 会话生命周期弧线（2026-11-29/30 实战）：判僵三级分诊、世代追踪零误判证据、陈旧 env 反噬族四杀弹道、八误报三查取证法、40min 慢恢复时序、服务重启预案清单（Req: F233） | ./docs/agents/knowledge/modules/session-lifecycle.md | ./docs/agents/knowledge/modules/ |
 | installer | install.sh 装机模型（ag-3ee03d 沉淀）：agorad 生命周期 v2（service 不入自启＋path 监听 service.json 拉起）、守卫三则幂等、bash 线性套件 grep 结构锚判别力、F218 legacy 分支保留裁定 | ./docs/agents/knowledge/modules/installer.md | ./docs/agents/knowledge/modules/ |
+| dispatcher-orch-cli | 编排计划助手全弧知识（F242–F250）：orch 族零写账本／apply 唯一建单入口／briefing 只读三面分治、关系三值失败语义、幂等键＋after 建后不可补、输出预算、失败经验六条（F249/F250/F248/F111 出处）、运维要点（Req: F251） | ./docs/agents/knowledge/modules/dispatcher-orch-cli.md | ./docs/agents/knowledge/modules/ |
