@@ -4,8 +4,10 @@ extensionless 脚本经 SourceFileLoader 载入直测 parse_sheet/lint_sheet
 （test_agora_wait.py 同法）；CLI 壳与退出码走子进程真跑（零服务依赖，
 home 只含 wiki/orch——lint 恒离线）。
 """
+import contextlib
 import hashlib
 import http.server
+import io
 import importlib.machinery
 import importlib.util
 import json
@@ -345,6 +347,14 @@ class TestWriteCli(unittest.TestCase):
         self.assertEqual(run_cli(["orch", "new", "demo", "--date", "20261204"], self.home).returncode, 2)
         self.assertEqual(len(self.writes()), 1)
 
+    def test_new_topic_with_date_not_doubled(self):  # Req: F252：主题已以同一日期结尾则页名不再追加
+        r = run_cli(["orch", "new", "demo-20261204", "--date", "20261204"], self.home)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("orch/demo-20261204.md", self.stub.pages)   # 不是 demo-20261204-20261204
+        r2 = run_cli(["orch", "new", "plain", "--date", "20261204"], self.home)
+        self.assertEqual(r2.returncode, 0)
+        self.assertIn("orch/plain-20261204.md", self.stub.pages)  # 其余情况行为不变
+
     def test_new_from_stdin_lint_gate(self):  # Req: F243
         ok = run_cli(["orch", "new", "demo", "--from", "-"], self.home, stdin=page(ROWS_OK[:1], (), GOALS_OK[:1]))
         self.assertEqual(ok.returncode, 0)
@@ -530,6 +540,52 @@ class TestApplyModel(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
+    def test_resolve_repo_falls_back_to_ledger_project_dirs(self):  # Req: F252：cwd 两级都无此仓，账本恰一个同名 project_dir 即用并注明
+        tmp = Path(tempfile.mkdtemp()); led = tmp / "led" / "R9"; led.mkdir(parents=True)
+        (tmp / "led2" / "R8").mkdir(parents=True)  # 异名目录应被 basename 过滤掉
+        (tmp / "work").mkdir()  # cwd＝work，work 与其父 tmp 都不含 R9：两候选全落空
+        cwd = os.getcwd(); os.chdir(tmp / "work")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(os.chdir, cwd)
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                got = agora.resolve_repo("R9", [str(tmp / "led2" / "R8"), str(led), str(led)])
+            self.assertEqual(got, str(led))
+            self.assertIn("仓按账本解析", err.getvalue())
+            # run_apply 取数缝：known_dirs 可传零参函数（惰性一次取 full 板），重复目录去重后恰一个
+            s2 = agora.parse_sheet(page(("| a | R9 | - | m | v.sh | - |",), (), goals4()[:1]))
+            body = agora.create_params(s2, "demo", "a", None, known_dirs=lambda: [str(led), str(led)])
+            self.assertEqual(body["execution"]["project_dir"], str(led))
+        finally:
+            os.chdir(cwd)
+
+    def test_resolve_repo_ambiguous_ledger_match_fails(self):  # Req: F252：账本两个同名项目目录 → 报错列出全部候选；零命中注明账本亦无
+        tmp = Path(tempfile.mkdtemp())
+        d1 = tmp / "l1" / "R9"; d1.mkdir(parents=True)
+        d2 = tmp / "l2" / "R9"; d2.mkdir(parents=True)
+        (tmp / "work").mkdir()
+        cwd = os.getcwd(); os.chdir(tmp / "work")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(os.chdir, cwd)
+        try:
+            with self.assertRaises(agora.Fail) as cm:
+                agora.resolve_repo("R9", [str(d1), str(d2)])
+            self.assertIn(str(d1), str(cm.exception)); self.assertIn(str(d2), str(cm.exception))
+            with self.assertRaises(agora.Fail) as cm2:
+                agora.resolve_repo("Nope", [str(d1)])
+            self.assertIn("账本中也没有同名仓", str(cm2.exception))
+            stale = tmp / "gone" / "R9"                                   # Req: F252：账本恰一同名但目录已不在盘——如实报候选
+            with self.assertRaises(agora.Fail) as cm3:
+                agora.resolve_repo("R9", [str(stale)])
+            self.assertIn(str(stale), str(cm3.exception))
+            self.assertNotIn("账本中也没有同名仓", str(cm3.exception))
+            with self.assertRaises(agora.Fail) as cm4:                    # Req: F252：显式空列表＝查过账本且零命中，照附注记
+                agora.resolve_repo("Nope2", [])
+            self.assertIn("账本中也没有同名仓", str(cm4.exception))
+        finally:
+            os.chdir(cwd)
+
 
 class TestApplyCli(unittest.TestCase):
     @classmethod
@@ -589,6 +645,18 @@ class TestApplyCli(unittest.TestCase):
         self.stub.tasks["ag-300000"] = {"state": "todo", "project_dir": "/x/R1", "after": []}
         r = run_cli(["apply", "p", "--apply"], self.home, sid="s")
         self.assertEqual((r.returncode, [t["tid"] for t in read_sheet(self.stub, "p")["tasks"]]), (0, ["ag-300000", "ag-100001"]))
+    def test_dry_apply_ledger_fallback_and_fetch_fail(self):  # Req: F252：cwd 两级无此仓经账本 full 板兜底；取数失败报真因退 2
+        led = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, led, True)
+        self.stub.board_full = {"tasks": {"ag-900001": {"project_dir": str(led)}}}
+        self.stub.pages["orch/p.md"] = page((f"| a | {led.name} | - | m | v.sh | - |",), (), goals4()[:1])
+        r = run_cli(["apply", "p", "--json"], self.home)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(json.loads(r.stdout)[0]["execution"]["project_dir"], str(led))
+        self.stub.full_fail_status = 500                                   # 账本取数失败：wrap 报真因，不再裸 ValueError
+        self.stub.pages["orch/p.md"] = page(("| a | NOPE9 | - | m | v.sh | - |",), (), goals4()[:1])
+        r2 = run_cli(["apply", "p"], self.home)
+        self.assertEqual(r2.returncode, 2)
+        self.assertIn("账本兜底取数失败", r2.stderr)
     def test_apply_follows_topo_not_row_order(self):  # Req: F247（补遗7：表序≠拓扑序仍按依赖顺序建单、after 正确）
         rows = ("| b | R1 | - | m | v.sh | - |", "| a | R1 | - | m | v.sh | - |")  # b 在表前，但 a 依赖 b
         stub = WikiStub(pages={"orch/p.md": page(rows, ("| a | b | 依赖 | ? |",), goals4()[:2])})

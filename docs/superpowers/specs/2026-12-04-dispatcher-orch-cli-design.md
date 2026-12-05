@@ -108,7 +108,7 @@ agora orch review <page> [--note] [--json]
 agora status <task_id> --why [--json]
 ```
 
-`<page>`＝`orch/` 下页名，不带 `wiki/` 前缀、不带 `.md`。`new` 生成 `orch/<topic>-<YYYYMMDD>.md`。
+`<page>`＝`orch/` 下页名，不带 `wiki/` 前缀、不带 `.md`。`new` 生成 `orch/<topic>-<YYYYMMDD>.md`；主题名已以本次日期结尾时页名就是 `orch/<topic>`，不重复追加日期（实现后修订，Req: F252）。
 
 | 阶段 | 命令 |
 |---|---|
@@ -293,7 +293,7 @@ $ agora orch plan zti-refactor-20261204
 | `execution.after` | 该行恰有一个「依赖」前驱时，填其 tid。拓扑序保证轮到这一行时前驱已建；前驱没建成，就轮不到这一行（见下） |
 | `verify.cmd` | `verify` 列；字面量 `pending` 则改传 `verify.verify_pending: true` |
 
-`repo` 解析：绝对路径直接用（须存在）；相对名按 basename 依次试「当前目录/<repo>」「当前目录的父目录/<repo>」（同级仓拓扑），都不存在即报错并提示写绝对路径——dispatcher 工作目录不在目标仓（或其父目录）同级时必须写绝对路径（实现后修订，Req: F245）。
+`repo` 解析：绝对路径直接用（须存在）；相对名按 basename 依次试「当前目录/<repo>」「当前目录的父目录/<repo>」（同级仓拓扑）；都不存在时到账本 full 视图各任务的 `project_dir` 里兜底——basename 等于 repo 的目录去重后恰有一个且存在即用（输出注明「仓按账本解析: <路径>」），多于一个即报错列出全部候选并提示写绝对路径，没有则维持原报错并注明「账本中也没有同名仓」（实现后修订，Req: F252；两候选行为见 Req: F245）。
 
 每建一单，立刻用 `bind` 的同一例程回填 tid。
 

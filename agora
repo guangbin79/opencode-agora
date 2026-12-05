@@ -818,7 +818,8 @@ def run_orch_new(a):
         raise Fail("会话 id 须单行")
     if "\n" in (a.title or "") or "\r" in (a.title or ""):
         raise Fail("title 须单行")
-    page = f"orch/{a.topic}-{a.date}"
+    # 页名＝主题-日期；主题已以同一日期结尾则不再追加（Req: F252）
+    page = f"orch/{a.topic}" if a.topic.endswith("-" + a.date) else f"orch/{a.topic}-{a.date}"
     if page_exists(page):
         raise Fail(f"页已存在: {page}")
     if a.from_ == "-":
@@ -1466,10 +1467,14 @@ def intended_after(sheet, label):
     return preds.pop() if len(preds) == 1 else None
 
 
-def resolve_repo(repo):
+def resolve_repo(repo, known_dirs=None):
     """repo 列 → 绝对路径：绝对路径直接用（须存在）；相对名先「当前目录/
-    <repo>」再「父目录/<repo>」（同级仓拓扑，设计 §5.6），都不存在 → Fail
-    并提示写绝对路径。"""
+    <repo>」再「父目录/<repo>」（同级仓拓扑，设计 §5.6），都不存在时到账本
+    已知项目目录里兜底（Req: F252）——basename 等于 repo 的目录去重，恰有
+    一个且存在即用（stderr 注明「仓按账本解析」），多于一个报错列出全部
+    候选，恰有一个但本机不存在如实报候选，没有则维持原报错并注明账本中亦
+    无同名仓。known_dirs 接收目录列表或零参取数函数（run_apply 传 full 板
+    派生，惰性一次，只取 project_dir）；None＝不查账本（报错不称已查）。"""
     p = Path(repo)
     if p.is_absolute():
         if not p.is_dir():
@@ -1479,15 +1484,29 @@ def resolve_repo(repo):
     for c in (base / p, base.parent / p):
         if c.is_dir():
             return str(c)
-    raise Fail(f"仓目录不存在: {repo}（已试 {base / p} 与 {base.parent / p}，可写绝对路径）")
+    dirs = sorted({d for d in (known_dirs() if callable(known_dirs) else (known_dirs or ()))
+                   if Path(d).name == repo})
+    if len(dirs) > 1:
+        raise Fail(f"仓 {repo} 在账本中有多个同名项目目录: {', '.join(dirs)}"
+                   "（可写绝对路径消歧）")
+    if dirs and Path(dirs[0]).is_dir():
+        print(f"仓按账本解析: {dirs[0]}", file=sys.stderr)
+        return dirs[0]
+    if dirs:  # 账本恰一同名但本机不存在（陈旧条目）：如实报候选，勿称账本亦无
+        raise Fail(f"仓目录不存在: {repo}（已试 {base / p} 与 {base.parent / p}；"
+                   f"账本同名目录 {dirs[0]} 本机不存在，可写绝对路径）")
+    note = "；账本中也没有同名仓" if known_dirs is not None else ""  # 未传账本源时勿称已查
+    raise Fail(f"仓目录不存在: {repo}（已试 {base / p} 与 {base.parent / p}，"
+               f"可写绝对路径{note}）")
 
 
-def create_params(sheet, page, label, after_tid):
+def create_params(sheet, page, label, after_tid, known_dirs=None):
     """task_create 请求体（nested DTO）：只带非空字段（None 不入体），不传
     title/delivery（列外参数走 MCP，设计 §5.6）；client_key＝orch:<page>:
-    <label>（服务端幂等键，重跑不出重复任务）。"""
+    <label>（服务端幂等键，重跑不出重复任务）。known_dirs 透传 resolve_repo
+    的账本兜底（Req: F252）。"""
     row = next(t for t in sheet["tasks"] if t["label"] == label)
-    execution = {"model": row["model"], "project_dir": resolve_repo(row["repo"]),
+    execution = {"model": row["model"], "project_dir": resolve_repo(row["repo"], known_dirs),
                  "client_key": f"orch:{page}:{label}"}
     if after_tid:
         execution["after"] = after_tid
@@ -1565,8 +1584,21 @@ def run_apply(a):
         return (tids.get(p) or new.get(p)) if p else None
 
     order = topo_order(sheet, todo)
+    _dirs = None
+
+    def ledger_dirs():
+        # 账本兜底取数缝（Req: F252）：惰性一次 full 板，只取各任务 project_dir
+        nonlocal _dirs
+        if _dirs is None:
+            try:
+                _dirs = sorted({t.get("project_dir") for t in (fetch_full_board().get("tasks") or {}).values()
+                                if t.get("project_dir")})
+            except (Fail, Transient, ValueError) as e:  # 同 run_orch_plan 取数口径：ValueError＝discover 坏形/board 坏 JSON
+                raise Fail(f"账本兜底取数失败（{e}）") from None  # 报真因：勿让 apply 循环误标「建单被拒」
+        return _dirs
+
     if not a.apply:
-        bodies = [create_params(sheet, a.page, lb, after_of(lb, {}))
+        bodies = [create_params(sheet, a.page, lb, after_of(lb, {}), ledger_dirs)
                   for lb in order]
         if a.json:
             print(json.dumps(bodies, ensure_ascii=False))
@@ -1579,7 +1611,7 @@ def run_apply(a):
     for i, lb in enumerate(order):
         try:
             r = _call(base, token, "/v3/task_create",
-                      create_params(sheet, a.page, lb, after_of(lb, new)),
+                      create_params(sheet, a.page, lb, after_of(lb, new), ledger_dirs),
                       headers={"X-Agora-Sid": sid})
             tid = r.get("task") if isinstance(r, dict) else None
             if not tid:  # 坏响应形态＝同途建单失败（不裸 KeyError 冒泡）
@@ -2085,9 +2117,10 @@ def _orch_parsers(sub) -> None:
         description="建编排单 orch/<topic>-<YYYYMMDD>.md：无 --from 写骨架"
                     "（保证 ## 留痕 是末节）；--from - 读 stdin 整页先 lint，"
                     "有 error 拒写退出 1。写入经 /v3/wiki_write（CAS 建页），"
-                    "页已存在零写入即拒（退出 2）。",
+                    "页已存在零写入即拒（退出 2）。页名＝主题-日期；主题已以"
+                    "同一日期结尾则不再追加（Req: F252）。",
         formatter_class=fmt)
-    n.add_argument("topic", help="主题（页名＝orch/<topic>-<日期>.md）")
+    n.add_argument("topic", help="主题（页名＝主题-日期；主题已以同一日期结尾则不再追加）")
     n.add_argument("--title", help="标题（缺省用 topic）")
     n.add_argument("--date", default=time.strftime("%Y%m%d"), help="日期 YYYYMMDD（缺省今天）")
     n.add_argument("--from", dest="from_", nargs="?", const="-", metavar="SRC",
