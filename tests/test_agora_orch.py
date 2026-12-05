@@ -18,8 +18,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -68,6 +71,14 @@ ROWS_OK = ("| alpha | RepoA | src/a.cpp; src/a.h | m/flash | scripts/va.sh | - |
            "| gamma | RepoB | - | m/pro | scripts/vg.sh | ag-abc123 |")
 RELS_OK = ("| alpha | beta | 独立 | 路径不相交 |",)
 GOALS_OK = (("alpha", tail("做 A。")), ("beta", tail("做 B。")), ("gamma", tail("做 C。")))
+
+
+@pytest.fixture(autouse=True, scope="module")  # Req: F253：模块级残留线程守卫——进入前记录线程集合，结束时断言无新增存活线程
+def _no_leaked_threads():
+    before = set(threading.enumerate())
+    yield
+    leaked = sorted(t.name for t in threading.enumerate() if t not in before and t.is_alive())
+    assert not leaked, f"模块结束仍有新增存活线程（服务桩收尾漏 close？）: {leaked}"
 
 
 class TestParse(unittest.TestCase):
@@ -219,7 +230,19 @@ class WikiStub:
                 self.wfile.write(data)
 
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True, name="WikiStub-serve")
+        self.thread.start()
+        self._closed = False
+
+    def close(self):  # Req: F253：先停服务循环再关端口并等线程退出；可重复调用
+        if self._closed:
+            return
+        self._closed = True
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.thread.join(timeout=5)
+        if self.thread.is_alive():
+            raise AssertionError(f"WikiStub 服务线程 close 后 5s 未退出: {self.thread.name}")
 
     @property
     def port(self):
@@ -288,6 +311,20 @@ def read_sheet(stub, page):  # Req: F243（stub 键带 orch/ 前缀）
     return agora.parse_sheet(stub.pages["orch/" + page + ".md"])
 
 
+class TestWikiStubClose(unittest.TestCase):
+    def test_wikistub_close_stops_serve_thread(self):  # Req: F253：close 停线＋幂等＋空闲零空转
+        stub = WikiStub()
+        self.assertTrue(stub.thread.is_alive())
+        t0 = time.monotonic()
+        stub.close()
+        self.assertLess(time.monotonic() - t0, 5.0)   # 服务线程 5s 内退出（close 内 join(5) 兜底）
+        self.assertFalse(stub.thread.is_alive())
+        stub.close()  # 幂等：重复调用不报错
+        cpu0 = time.process_time()
+        time.sleep(2.0)
+        self.assertLess(time.process_time() - cpu0, 0.2)  # 空闲 2s 进程 CPU 增长 <0.2s＝无空转残留
+
+
 class TestPageEdits(unittest.TestCase):
     def test_upsert_relation(self):  # Req: F243
         txt = page(ROWS_OK[:2], (), GOALS_OK[:2])                       # 没有关系节
@@ -326,7 +363,7 @@ class TestWriteCli(unittest.TestCase):
     def setUp(self):
         self.stub = WikiStub()
         self.home = mkhome(self.stub.port)
-        self.addCleanup(self.stub.srv.server_close)  # R2 B-F2：监听 socket 用毕即释
+        self.addCleanup(self.stub.close)  # Req: F253：close 先停循环再关端口，防服务线程空转残留
 
     def writes(self):
         return [q for q in self.stub.reqs if q["path"] == "v3/wiki_write"]
@@ -495,7 +532,7 @@ class TestPlanCli(unittest.TestCase):
         done = ("| d | a | 独立 | ? |", "| a | b | 串行 | ? |", "| a | d | 独立 | ? |", "| b | d | 独立 | ? |")
         stub = WikiStub(pages={"orch/p.md": page(rows4(), done, goals4()), "orch/q.md": page(rows4(), (), goals4())})
         stub.board_full = {"buckets": {"已合并": [], "在飞": [], "失败": [], "阻塞": [], "已取消": []}, "forest": [], "tasks": {}, "events": []}
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         home = mkhome(stub.port)
         r = run_cli(["orch", "plan", "p", "--capacity", "1"], home); self.assertEqual((r.returncode, "波 1.2" in r.stdout), (0, True))
         self.assertIn("影响面", run_cli(["orch", "plan", "p", "--impact", "a"], home).stdout)
@@ -512,7 +549,7 @@ class TestPlanCli(unittest.TestCase):
         stub = WikiStub(pages={"orch/p.md": page(rows4(), done, goals4())})
         stub.full_fail_status = 500
         home = mkhome(stub.port)
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         r = run_cli(["orch", "plan", "p", "--impact", "a"], home)
         self.assertEqual((r.returncode, "账本不可达" in r.stderr, "影响面" in r.stdout), (0, True, True))
 
@@ -601,7 +638,7 @@ class TestApplyCli(unittest.TestCase):
     def setUp(self):
         self.stub = WikiStub(pages={"orch/p.md": page(("| a | R1 | - | m | v.sh | - |", "| b | R1 | - | m | v.sh | - |"), ("| a | b | 依赖 | ? |",), goals4()[:2])})
         self.home = mkhome(self.stub.port)
-        self.addCleanup(self.stub.srv.server_close)  # 监听 socket 用毕即释（R2 B-F2 同形）
+        self.addCleanup(self.stub.close)  # Req: F253：close 先停循环再关端口（R2 B-F2 同形）
 
     def creates(self):
         return [q for q in self.stub.reqs if q["path"] == "v3/task_create"]
@@ -661,7 +698,7 @@ class TestApplyCli(unittest.TestCase):
         rows = ("| b | R1 | - | m | v.sh | - |", "| a | R1 | - | m | v.sh | - |")  # b 在表前，但 a 依赖 b
         stub = WikiStub(pages={"orch/p.md": page(rows, ("| a | b | 依赖 | ? |",), goals4()[:2])})
         home = mkhome(stub.port)
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         r = run_cli(["apply", "p", "--apply"], home, sid="s")
         afters = [q["body"]["execution"].get("after") for q in stub.reqs if q["path"] == "v3/task_create"]
         self.assertEqual((r.returncode, afters), (0, [None, "ag-100001"]))  # 单上 a|b 依赖＝b 等 a：先建 a，b 拿 a 的 tid
@@ -756,7 +793,7 @@ class TestBriefing(unittest.TestCase):
                                                    "waiting_on": None, "review_fail_streak": 0}}, "events": []}
         stub.doctor = {"stale_candidates": [], "models": [], "view_lag": "0s"}
         home = mkhome(stub.port)
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         d = home / "wiki" / "orch"                      # 页列表走 home/wiki 直读（服务 wiki 根同位），view/ 仍缺
         d.mkdir(parents=True)
         (d / "p.md").write_text(page(ROWS_OK, RELS_OK, GOALS_OK), encoding="utf-8")
@@ -775,7 +812,7 @@ class TestBriefing(unittest.TestCase):
                                                    "created": 0, "in_gate": False, "model": "m", "waiting_on": None, "review_fail_streak": 0}},
                            "events": []}
         stub.doctor = {"stale_candidates": [], "models": [], "view_lag": "0s"}
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         home = mkhome(stub.port)
         d = home / "wiki" / "orch"
         d.mkdir(parents=True)
@@ -817,7 +854,7 @@ class TestBriefing(unittest.TestCase):
                            "events": []}
         stub.doctor = {"stale_candidates": [], "models": [], "view_lag": "0s"}
         home = mkhome(stub.port)
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         r = run_cli(["briefing"], home)  # home 下无 view/：fail_streak 只能来自明细回退
         self.assertEqual((r.returncode, "失败2" in r.stdout, "Traceback" in r.stderr), (0, True, False))
 
@@ -1027,7 +1064,7 @@ class TestWhyAndReview(unittest.TestCase):
         stub.events = {"ag-100001": [{"event": "task_created", "ts": 0.0}, {"event": "dispatched", "ts": 3600.0}],
                        "ag-100002": [{"event": "dispatched", "ts": 0.0}, {"event": "running", "ts": 1.0}]}
         home = mkhome(stub.port)
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         r = run_cli(["orch", "review", "p"], home)
         self.assertEqual(r.returncode, 0)
         row = {l.split(" |")[0].strip("| "): l for l in r.stdout.splitlines()
@@ -1050,7 +1087,7 @@ class TestWhyAndReview(unittest.TestCase):
         stub.tasks = {"ag-100001": {"state": "closed", "created": 0, "updated": 10}}
         stub.stale_hash = True
         home = mkhome(stub.port)
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         r = run_cli(["orch", "review", "p", "--note"], home)
         self.assertEqual((r.returncode, len(read_sheet(stub, "p")["notes"])), (2, 1))  # CAS 冲突：未写入
 
@@ -1082,7 +1119,7 @@ class TestWhyAndReview(unittest.TestCase):
     def test_cli_why_review(self):  # Req: F247
         stub = WikiStub(pages={"orch/p.md": page(("| alpha | RepoA | - | m | v.sh | ag-100001 |",), (), GOALS_OK[:1])})
         home = mkhome(stub.port)
-        self.addCleanup(stub.srv.server_close)
+        self.addCleanup(stub.close)
         (home / "view" / "tasks").mkdir(parents=True)
         (home / "view" / "messages").mkdir(parents=True)
         (home / "view" / "messages" / "1.md").write_text("id: 1\nfrom: gate\nkind: note\ntask: ag-100001\nto: ses_w\nts: 10\n\nrejected:body-x\n", encoding="utf-8")
