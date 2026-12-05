@@ -284,6 +284,7 @@ v2 全新开发，无数据迁移：任务状态从零开始。`~/plaza` wiki �
 - F250 编排计划助手残留收口——终态升级事件、留痕任务号、占位符、测试盲区、注释（2026-12-05，ag-2827ca） → entries/F250.md
 - F251 dispatcher 编排计划助手知识归档＋设计文档实现后对齐（2026-12-05，ag-9f9642） → entries/F251.md
 - F252 编排计划助手两处改进——apply 仓解析加账本兜底、orch new 不重复追加日期（2026-12-05，ag-d4a17b） → entries/F252.md
+- F253 测试桩线程泄漏修复——WikiStub 先 shutdown 再关端口＋残留线程守卫（2026-12-05，ag-810fdf） → entries/F253.md
 - ag-419ad3 board_tui 桶归属口径对齐服务端——失败桶漂移修复（2026-11-30） → entries/ag-419ad3.md
 - ag-49312d 合并门基线语义——本地严格落后取 origin 基线＋push 直通（收编，2026-11-03，主树累计评审 H-5，8e41a21） → entries/ag-49312d.md
 - ag-6099ba 并发附牌单飞——cred 拉取在途共享，灭空窗无牌拒（2026-11-05，ag-fc5db0 丢投实证根修） → entries/ag-6099ba.md
